@@ -1,0 +1,106 @@
+# Màn hình khách (Customer Display)
+
+> Status: Draft | Priority: P1 | Depends on: features/pos-order.md
+
+## Mục đích
+
+- Khách thấy đơn đang gõ → tin tưởng giá đúng
+- Khách thấy số thứ tự → biết lúc nào lấy
+- Hiện QR Zalo OA → tăng follow
+
+## 2 Chế độ hiển thị
+
+### Chế độ 1: Mirror (đang gõ đơn)
+
+Khi NV đang thêm món, màn hình khách hiện realtime:
+
+```
+┌─────────────────────────────────┐
+│         QUÁN QUAY XYZ           │
+│                                 │
+│  Vịt quay 1/2 con    165.000   │
+│   + Đầu vịt           20.000   │
+│  Cơm trắng x2         16.000   │
+│  Nước ngọt             15.000   │
+│  ───────────────────────────── │
+│  Tổng:                216.000   │
+│                                 │
+│  Giảm: Flash sale     -21.600   │
+│  THANH TOÁN:          194.400   │
+│                                 │
+│         [QR Zalo OA]            │
+│    Quét nhận ưu đãi thành viên  │
+└─────────────────────────────────┘
+```
+
+Cập nhật realtime qua Socket.IO khi NV thêm/xóa món.
+
+### Chế độ 2: Bảng số (Queue Board)
+
+Khi không có đơn đang gõ, hiện bảng gọi số:
+
+```
+┌─────────────────────────────────┐
+│         QUÁN QUAY XYZ           │
+│                                 │
+│    ┌─────────────────────┐      │
+│    │  ĐANG CHUẨN BỊ      │      │
+│    │  43  44  45  46      │      │
+│    └─────────────────────┘      │
+│                                 │
+│    ┌─────────────────────┐      │
+│    │  SẴN SÀNG LẤY  ✓   │      │
+│    │  40  41  42          │      │
+│    └─────────────────────┘      │
+│                                 │
+│    ┌─────────────────────┐      │
+│    │  ĐƠN HẸN SẴN SÀNG  │      │
+│    │  16:00 Chị Lan       │      │
+│    └─────────────────────┘      │
+│                                 │
+│         [QR Zalo OA]            │
+└─────────────────────────────────┘
+```
+
+## Chuyển đổi chế độ
+
+- NV bắt đầu gõ đơn → tự chuyển Mirror
+- Thu tiền xong → hiện "Cảm ơn" 5s → quay về Bảng số
+- Khách mới (tạo thành viên) → hiện QR Zalo OA to 60s
+
+## Sau thanh toán (5 giây)
+
+### Khách cũ:
+```
+Cảm ơn chị Lan!
++48 điểm
+Tổng: 568 điểm · Lần thứ 12
+Số: 45
+```
+
+### Khách mới:
+```
+Chào mừng thành viên mới!
++45 điểm
+[QR Zalo OA to]
+Quét nhận ưu đãi!
+```
+
+### Khách không tích điểm:
+```
+Cảm ơn quý khách!
+Số: 45
+```
+
+## Thiết bị
+
+- Tablet 10" đặt quay ra khách (cùng mạng WiFi)
+- Mở URL: `{domain}/customer-display`
+- Không cần đăng nhập
+- Kết nối POS qua Socket.IO (realtime)
+- Tự reconnect khi mất mạng
+
+## Âm thanh
+
+- Gọi số: "Ting" khi số mới sẵn sàng
+- Tùy chọn: bật/tắt ở Cài đặt
