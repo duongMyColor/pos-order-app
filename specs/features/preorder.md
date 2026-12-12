@@ -16,22 +16,28 @@ VD: "Đặt 2 con vịt, 16h chiều lấy"
    - Giờ hẹn lấy
    - Ghi chú (VD: "Chặt sẵn, để riêng 2 hộp")
    - Đặt cọc (tùy chọn): tiền mặt hoặc QR
-3. Tạo đơn → trạng thái "Chờ"
+3. Tạo đơn → trạng thái "Đã đặt" (có cọc → "Đã cọc")
 
 ## Trạng thái đơn hẹn
 
+Theo [DESIGN.md](../DESIGN.md) mục 3.5 (chủ dự án chốt 12/12/2026):
+
 ```
-Chờ → Đang chuẩn bị → Sẵn sàng → Đã lấy
-                                  → Hủy
+Đã đặt ──► Đã cọc ──► Sẵn sàng giao ──► Hoàn tất
+   └──► Hủy (hoàn cọc nếu có)
 ```
 
-| Trạng thái | Nghĩa | Ai chuyển |
-|-----------|-------|----------|
-| Chờ | Đã ghi nhận, chưa tới giờ | Tự động |
-| Đang chuẩn bị | Gần tới giờ, bếp bắt đầu | NV / Tự động |
-| Sẵn sàng | Đã chuẩn bị xong | NV |
-| Đã lấy | Khách đã lấy + thanh toán | NV |
-| Hủy | Khách hủy | NV (cần PIN QL) |
+| Trạng thái | Nghĩa | Ai chuyển | `Order.status` |
+|-----------|-------|----------|----------------|
+| Đã đặt | Đã ghi nhận, chưa cọc | Tự động khi tạo | `new`, `deposit` = 0 |
+| Đã cọc | Đã thu cọc (hoặc trả trước toàn bộ) | Tự động khi thu cọc | `new`, `deposit` > 0 |
+| Sẵn sàng giao | Đã chặt/đóng gói xong | NV | `ready` |
+| Hoàn tất | Khách đã lấy + thanh toán phần còn lại | NV | `completed` |
+| Hủy | Khách hủy | NV (cần PIN QL) | `void` |
+
+"Đã đặt" có thể bỏ qua "Đã cọc" để đi thẳng "Sẵn sàng giao" (đơn không cọc).
+
+**Phiếu bếp:** in khi NV bấm "Gửi bếp" trên đơn hẹn (thường lúc nhận nhắc 30 phút trước giờ hẹn). Đơn hẹn không trừ kho lúc tạo, **trừ kho khi Gửi bếp**.
 
 ## Nhắc nhở
 
@@ -58,7 +64,7 @@ Chờ → Đang chuẩn bị → Sẵn sàng → Đã lấy
 
 - Sidebar phải hiện danh sách đơn hẹn trong ngày
 - Sắp xếp theo giờ hẹn
-- Badge màu: 🟢 Chờ, 🟡 Đang chuẩn bị, 🔵 Sẵn sàng, ⚫ Quá giờ
+- Badge màu: 🟢 Đã đặt / Đã cọc, 🔵 Sẵn sàng giao, ⚫ Quá giờ (quá giờ hẹn 15 phút chưa lấy)
 - Bấm vào → xem chi tiết + nút chuyển trạng thái
 
 ## Trên bảng số (Customer Display)

@@ -65,6 +65,7 @@
 - [features/fraud-detection.md](features/fraud-detection.md) — 24 tình huống gian lận, dấu hiệu, cách kiểm tra
 - [features/delivery.md](features/delivery.md) — Giao hàng: Grab/Shopee/điện thoại, phí app, COD
 - [features/preorder.md](features/preorder.md) — Đặt trước: cọc, giờ hẹn, nhắc chuẩn bị
+- [features/attendance.md](features/attendance.md) — Chấm công (bản đơn giản): vào/ra ca, bảng giờ công tháng
 
 ### UI / Screens
 - [ui/pos-screen.md](ui/pos-screen.md) — Màn POS: layout, lưới món, giỏ hàng, sidebar bếp

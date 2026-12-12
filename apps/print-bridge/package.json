@@ -1,0 +1,28 @@
+{
+  "name": "@pos/print-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Print Bridge — nhận lệnh in từ StoreHub, gửi ra máy in 80mm (backend/08-print-bridge.md)",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "pair": "tsx src/main.ts pair",
+    "test-print": "tsx src/main.ts test",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build:exe": "node scripts/build-exe.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/ws": "^8.5.12",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

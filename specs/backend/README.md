@@ -48,6 +48,7 @@ Bộ spec này quy định kiến trúc, công nghệ và quy tắc phía server
 | C3 | [design-system/02-tech-stack.md](../design-system/02-tech-stack.md) TECH-01 | Realtime: `socket.io-client` | `partysocket` (~3 KB, WebSocket tự kết nối lại) |
 | C4 | [ui/customer-display.md](../ui/customer-display.md), [KDS.md](../KDS.md) | "qua Socket.IO" | "qua WebSocket (Durable Object)" |
 | C5 | [data-model/entities.md](../data-model/entities.md) | Kiểu `UUID`, `decimal` | Theo quy ước D1 ở [10](10-database-d1.md): id `TEXT`, tiền `INTEGER` (đồng), khối lượng `INTEGER` (gram) |
+| C6 | [ui/customer-display.md](../ui/customer-display.md) mục Thiết bị | URL `/customer-display`, "Không cần đăng nhập" | URL `/display`; không cần PIN, ghép thiết bị 1 lần (duyệt 12/12/2026, cùng đợt 12 v0.4) |
 
 ## Lịch sử thay đổi
 
@@ -55,3 +56,4 @@ Bộ spec này quy định kiến trúc, công nghệ và quy tắc phía server
 |---------|------|----------|
 | 0.1 | 12/12/2026 | Bản nháp đầu, thiết kế cho Cloudflare |
 | 0.2 | 12/12/2026 | Chủ dự án duyệt BE1–BE6; tách database thành trên máy (09) và D1 (10) |
+| 0.3 | 12/12/2026 | Chủ dự án duyệt: 12 v0.4 (quyền mở ca, thêm endpoint), 10 v0.3 (ngoại lệ DB-05), C6 (URL màn khách) |

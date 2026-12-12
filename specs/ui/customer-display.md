@@ -62,6 +62,8 @@ Khi không có đơn đang gõ, hiện bảng gọi số:
 └─────────────────────────────────┘
 ```
 
+- Đơn bị hủy → số (hoặc đơn hẹn) của đơn đó tự biến khỏi bảng ngay, không cần tải lại (sự kiện `order.voided`, [backend/05-realtime.md](../backend/05-realtime.md))
+
 ## Chuyển đổi chế độ
 
 - NV bắt đầu gõ đơn → tự chuyển Mirror
@@ -95,8 +97,8 @@ Số: 45
 ## Thiết bị
 
 - Tablet 10" đặt quay ra khách (cùng mạng WiFi)
-- Mở URL: `{domain}/customer-display`
-- Không cần đăng nhập
+- Mở URL: `{domain}/display` (theo [ARC-02](../backend/01-architecture.md))
+- Không cần đăng nhập PIN; chỉ **ghép thiết bị 1 lần** bằng mã 6 số do Chủ/QL tạo ở Quản lý → Thiết bị ([SEC-01, SEC-05](../backend/04-auth-security.md))
 - Kết nối POS qua WebSocket (Durable Object StoreHub)
 - Tự reconnect khi mất mạng
 

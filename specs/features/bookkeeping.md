@@ -92,7 +92,7 @@ Banner ẩn được. Các mục vẫn ở ⚙ Thiết lập.
    ± Điều chỉnh                 (dieuchinh)
 2. = Doanh thu thuần
 
-   − Giá vốn (thịt × giá mua bình quân + NL theo định mức + hàng bỏ)
+   − Giá vốn (thịt × giá mua bình quân + NL theo tiền nhập trong kỳ + hàng bỏ; NL theo định mức: mở rộng sau)
 3. = Lãi gộp
 
    − Chi phí hoạt động:

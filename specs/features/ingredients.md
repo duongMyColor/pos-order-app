@@ -48,32 +48,9 @@ Quản lý nguyên liệu phụ: gạo, rau, nước mắm, bia, nước ngọt,
 - Máy ghi khoản chi vào Sổ chi hôm nay
 - Tổng nợ hiện ở dòng "Đang nợ nhà cung cấp" đầu trang Nguyên liệu
 
-## Định mức — Bảng RECIPE
+## Định mức (RECIPE) — mở rộng sau
 
-Bán 1 phần món → dùng bao nhiêu nguyên liệu. Chủ cài 1 lần.
-
-| Nguyên liệu | Món | Lượng dùng/phần |
-|-------------|-----|----------------|
-| Gạo (gao) | comvit, comga, comheo, comthapcam | 0.15 kg |
-| Gạo | comthem | 0.10 kg |
-| Rau sống (rau) | rausong | 0.12 kg |
-| Rau sống | comvit, comga, comheo, comthapcam, bunvit | 0.03 kg |
-| Nước mắm (nuocmam) | comvit, comga, comheo, comthapcam, bunvit, rausong, nuocchamthem | 0.02 lít |
-| Cà phê (caphe) | caphe | 0.015 kg |
-
-Cài xong: mỗi lần bán, máy tự trừ nguyên liệu (cột "Xuất theo bán").
-Chưa cài: nguyên liệu chỉ tăng khi nhập, không tự giảm khi bán.
-
-## Tự động trừ khi bán (Xuất theo bán)
-
-Dựa trên bảng RECIPE:
-```
-Bán 1 cơm vịt → trừ 0.15 kg gạo + 0.03 kg rau + 0.02 lít nước mắm
-Bán 1 rau sống → trừ 0.12 kg rau + 0.02 lít nước mắm
-Bán 1 cà phê → trừ 0.015 kg cà phê
-Bán 1 bia → trừ 1 lon bia
-Bán 1 nước ngọt → trừ 1 lon nước ngọt
-```
+Chủ dự án chốt 12/12/2026: bản này **không** tự trừ nguyên liệu khi bán. Nguyên liệu chỉ tăng khi nhập, giảm/điều chỉnh qua kiểm kê. Bảng định mức và "Xuất theo bán" để bản mở rộng ([DESIGN.md](../DESIGN.md) mục 7).
 
 ## Kiểm kê (hàng tuần)
 
@@ -82,10 +59,11 @@ Bán 1 nước ngọt → trừ 1 lon nước ngọt
 **Quy trình:**
 1. Đếm/cân từng loại nguyên liệu
 2. Gõ số thực tế → Lưu kiểm kê
-3. Máy tính chênh lệch: máy tính còn - thực tế
+3. Máy tính chênh lệch: máy tính còn − thực tế; tồn kho đặt lại bằng số thực tế
 
 **Cột hiện trên bảng nguyên liệu:**
-- Đầu kỳ | + Nhập vào | − Xuất theo bán | ± Kiểm kê | = Cuối kỳ | Đủ dùng (ngày)
+- Đầu kỳ | + Nhập vào | ± Kiểm kê | = Cuối kỳ | Đủ dùng (ngày)
+- "Đủ dùng (ngày)" = Cuối kỳ ÷ lượng dùng trung bình/ngày, lượng dùng tính từ chênh lệch giữa các lần kiểm kê
 
 ## Cảnh báo
 
@@ -94,5 +72,4 @@ Bán 1 nước ngọt → trừ 1 lon nước ngọt
 
 ## Thêm nguyên liệu mới
 
-Thông tin: Tên, đơn vị (kg/lít/lon), mức tối thiểu, tồn ban đầu.  
-Sau đó cài Định mức.
+Thông tin: Tên, đơn vị (kg/lít/lon), mức tối thiểu, tồn ban đầu, giá vốn ước.

@@ -16,8 +16,8 @@ Không nhận quẹt thẻ (đã bỏ nút Thẻ để chống gian lận).
 ### 2. Chuyển khoản QR (VietQR)
 - Hiện mã QR trên modal thanh toán + màn hình khách
 - QR có sẵn số tiền chính xác
-- Chờ ngân hàng báo có (SePay/PayOS/Casso)
-- NV bấm "Đã nhận đủ" khi loa/app báo
+- NV bấm "Đã nhận đủ" khi loa/app ngân hàng báo
+- SePay webhook đối soát tự động sau đó (QR đã xác nhận mà không có tiền khớp → báo QL)
 - Không nhận ảnh chụp màn hình
 - Tiền không vào két (vào tài khoản ngân hàng)
 
@@ -31,14 +31,8 @@ Không nhận quẹt thẻ (đã bỏ nút Thẻ để chống gian lận).
   5. Nhập "Khách đưa" tiền mặt → Tính tiền thừa → Xác nhận
 - Phần QR vào quỹ Ngân hàng, phần mặt vào quỹ Tiền mặt
 
-### 4. COD (Giao hàng - Người giao thu hộ)
-- Chỉ cho đơn giao hàng (delivery) — không phải Grab/Shopee
-- Phương thức: "Người giao thu hộ" (cod)
-- Máy ghi đơn nhưng **chưa cộng vào két** (codDue tracking)
-- Toast: "Đơn X₫ · người giao thu hộ, chưa vào két · đã gửi bếp"
-- Hiện cảnh báo "Người giao chưa nộp" trên Hóa đơn đã thu
-- Người giao về → bấm "Người giao đã nộp" → tiền vào két
-- **Chưa nộp hết → không cho chốt ca**
+### 4. COD (Giao hàng - Người giao thu hộ) — mở rộng sau
+Chưa làm trong bản này (cùng với giao tự ship, xem [delivery.md](delivery.md)).
 
 ### 5. App giao hàng (app)
 - Cho đơn GrabFood/ShopeeFood
@@ -68,7 +62,7 @@ Giỏ hàng → [Thanh toán]
 **Quy tắc cốt lõi: Không ai giảm giá tay. Máy tự áp.**
 
 1. **Khuyến mãi:** Chủ cài chương trình (VD: đơn từ 500k giảm 30k). Máy tự áp chương trình có lợi nhất.
-2. **Điểm tích lũy:** Đủ 100 điểm → máy tự trừ 10.000₫. Áp sau KM. Tối đa = phần còn lại sau KM.
+2. **Điểm tích lũy:** Đủ 100 điểm → máy tự trừ **đúng 100 điểm = 10.000₫, mỗi đơn chỉ 1 lần** (dù khách có nhiều điểm hơn). Áp sau KM. Số tiền giảm tối đa = phần còn lại sau KM.
 3. **Mốc thưởng:** Lần 5/10/20 → máy tự áp % giảm.
 
 ## In hóa đơn (ngầm)

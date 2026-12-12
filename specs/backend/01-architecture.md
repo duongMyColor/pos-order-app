@@ -1,6 +1,6 @@
 # 01 · Kiến trúc
 
-> Status: **Approved** | Version: 0.2 | Cập nhật: 12/12/2026 | Mục lục: [README](README.md)
+> Status: **Approved** | Version: 0.3 | Cập nhật: 12/12/2026 | Mục lục: [README](README.md)
 
 ## Sơ đồ
 
@@ -50,7 +50,7 @@
 3. Worker báo StoreHub → StoreHub phát `order.paid` tới màn khách và Quản lý, và đẩy lệnh in tới Print Bridge.
 4. POS nhận phản hồi rồi về màn bán. In chạy ngầm, POS không chờ ([CMP-P-22](../design-system/11-components-pos.md)).
 
-**ARC-05 — Thanh toán QR:** POS tạo đơn ở trạng thái chờ QR → màn khách hiện VietQR có mã đơn → SePay gọi webhook → Worker khớp mã và số tiền → đánh dấu đã trả → StoreHub phát `payment.confirmed` → POS tự hoàn tất ([07](07-payment-webhook.md)).
+**ARC-05 — Thanh toán QR:** POS hiện VietQR có mã đơn trên màn khách → khách chuyển → NV nghe loa/app báo, bấm **"Đã nhận đủ"** → POS gửi đơn như ARC-04. SePay gọi webhook → Worker lưu giao dịch, khớp với đơn để **đối soát**; QR đã xác nhận mà không có tiền khớp thì báo Quản lý ([07](07-payment-webhook.md)).
 
 **ARC-06 — Mất mạng:** POS lưu đơn vào hàng đợi IndexedDB và vẫn bán tiền mặt. Có mạng lại thì gửi lần lượt; server bỏ qua đơn đã nhận nhờ `Idempotency-Key` ([06](06-offline-sync.md)).
 
@@ -62,3 +62,4 @@
 |---------|------|----------|
 | 0.1 | 12/12/2026 | Bản nháp đầu |
 | 0.2 | 12/12/2026 | Chủ dự án duyệt BE1–BE6; tách database thành trên máy (09) và D1 (10) |
+| 0.3 | 12/12/2026 | Chủ dự án chốt: NV bấm "Đã nhận đủ" để xác nhận QR; webhook dùng để đối soát |

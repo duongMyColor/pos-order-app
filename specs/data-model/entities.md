@@ -32,6 +32,16 @@ Mọi bảng nghiệp vụ có thêm `store_id`, `created_at`, `updated_at` ([DB
 | phone | string | SĐT |
 | tax_rate | int | Thuế ước tính, phần nghìn (mặc định 45 = 4,5%) |
 | wifi_note | string | Thông tin WiFi hiện cho khách |
+| tax_vat | int | GTGT, phần nghìn (mặc định 30 = 3%) — [bookkeeping.md](../features/bookkeeping.md) mục 5 |
+| tax_pit | int | TNCN, phần nghìn (mặc định 15 = 1,5%) |
+| tax_threshold | int | Ngưỡng doanh thu năm (mặc định 1.000.000.000₫) |
+| tax_ex_app | bool | Không tính đơn app vào doanh thu chịu thuế |
+| tax_mode | enum | all (toàn bộ doanh thu) / over (chỉ phần vượt ngưỡng) |
+| app_fee | JSON | Phí nền tảng theo nguồn, phần nghìn: {"GrabFood": 250, "ShopeeFood": 250} — [delivery.md](../features/delivery.md) |
+| fixed_cost | JSON | Chi phí cố định/tháng: {rent, salary, util, other} (xem FixedCost) |
+| opening_cash | int? | Số dư đầu quỹ tiền mặt (ngày bắt đầu dùng sổ) |
+| opening_bank | int? | Số dư đầu quỹ ngân hàng |
+| books_start | date? | Ngày bắt đầu dùng sổ |
 
 ### Area (Khu vực bàn)
 | Field | Type | Mô tả |
@@ -81,7 +91,7 @@ Mọi bảng nghiệp vụ có thêm `store_id`, `created_at`, `updated_at` ([DB
 | Quyền | Chủ | QL | NV order |
 |-------|-----|-----|----------|
 | Sửa giá menu | ✅ | ❌ | ❌ |
-| Bật/tắt món hết hàng | ✅ | ✅ | ✅ |
+| Bật/tắt món hết hàng | ✅ | ✅ | ❌ (`pos.soldOut`, theo auth-permissions.md) |
 | Hủy món chưa gửi bếp | ✅ | ✅ | ✅ (3 lần/ngày) |
 | Hủy món đã gửi bếp | ✅ | Duyệt PIN | Cần PIN QL |
 | Hủy hóa đơn đã thu | ✅ | Duyệt PIN | Cần PIN QL |
@@ -202,6 +212,8 @@ Mọi bảng nghiệp vụ có thêm `store_id`, `created_at`, `updated_at` ([DB
 | approved_by | string? | Người duyệt (nếu cần) |
 | void | bool | Đã hủy phiếu |
 | void_reason | string? | Lý do hủy |
+| edit_of | FK → StockMove? | Phiếu này là bản sửa của phiếu nào. Sửa = hủy phiếu cũ (lý do "Sửa") + tạo phiếu mới có `edit_of`, nên số cũ vẫn lưu ([inventory.md](../features/inventory.md)) |
+| photo | string? | Ảnh (hàng bỏ trên cân) |
 | created_at | timestamp | Thời gian |
 
 ### StockCount (Chốt kho)
@@ -244,6 +256,30 @@ Mọi bảng nghiệp vụ có thêm `store_id`, `created_at`, `updated_at` ([DB
 | flag | JSON? | Lệch với hóa đơn trại |
 | created_at | timestamp | Ngày mua |
 
+### RawLoss (Thịt sống chết/hỏng)
+| Field | Type | Mô tả |
+|-------|------|-------|
+| id | UUIDv7 | PK |
+| raw_id | FK → RawMeat | Loại |
+| con | int | Số con |
+| reason | string | Lý do |
+| photo | string | Ảnh gửi chủ (bắt buộc) |
+| staff_id | FK → Staff | Người ghi |
+| created_at | timestamp | Thời gian |
+
+### RawCount (Đếm tủ cuối ngày)
+| Field | Type | Mô tả |
+|-------|------|-------|
+| id | UUIDv7 | PK |
+| day | date | Ngày |
+| raw_id | FK → RawMeat | Loại |
+| counted | int | Số con đếm được |
+| expected | int | Phải còn lúc đếm |
+| staff_id | FK → Staff | Người đếm |
+| created_at | timestamp | Thời gian |
+
+RawBuy bổ sung: `void` (bool), `void_reason` (string?), `farm_checked` (bool, đã đối chiếu trại & trả). "Vào lò" (con) lấy từ StockMove `type = in` của thành phẩm tương ứng.
+
 ### RawHistory (Đối chiếu thịt sống theo ngày)
 | Field | Type | Mô tả |
 |-------|------|-------|
@@ -254,6 +290,8 @@ Mọi bảng nghiệp vụ có thêm `store_id`, `created_at`, `updated_at` ([DB
 | loss | int | Chết/hỏng (con) |
 | expected | int | Phải còn = bought - used - loss |
 | counted | int? | Đếm tủ thực tế |
+
+RawHistory là **bảng tính** từ RawBuy, StockMove (in), RawLoss, RawCount — không lưu riêng. "Phải còn" cộng dồn từ ngày trước.
 
 ## 6. Nguyên liệu
 
@@ -268,7 +306,8 @@ Mọi bảng nghiệp vụ có thêm `store_id`, `created_at`, `updated_at` ([DB
 | cost | int | Giá vốn/đơn vị |
 | off | bool | Đã tắt |
 
-### IngredientUsage (Định mức)
+### IngredientUsage (Định mức) — mở rộng sau
+Không dùng trong bản này ([ingredients.md](../features/ingredients.md)).
 | Field | Type | Mô tả |
 |-------|------|-------|
 | item_id | FK → MenuItem | Món |
@@ -294,6 +333,19 @@ Mọi bảng nghiệp vụ có thêm `store_id`, `created_at`, `updated_at` ([DB
 | staff_id | FK → Staff | Người nhập |
 | void | bool | Đã hủy |
 | void_reason | string? | Lý do hủy |
+| voided_by | string? | Người hủy |
+| batch_id | string | Mã phiếu (1 phiếu nhập gồm nhiều dòng nguyên liệu) |
+| created_at | timestamp | Thời gian |
+
+### IngredientCount (Kiểm kê nguyên liệu)
+| Field | Type | Mô tả |
+|-------|------|-------|
+| id | UUIDv7 | PK |
+| ingredient_id | FK → Ingredient | Nguyên liệu |
+| system_qty | int | Tồn theo máy, phần nghìn của `unit` |
+| actual_qty | int | Thực tế |
+| diff | int | system − actual |
+| staff_id | FK → Staff | Người kiểm |
 | created_at | timestamp | Thời gian |
 
 ## 7. Khách hàng & Tích điểm
@@ -423,13 +475,18 @@ expected = opening_cash + cash_revenue + cash_deposits - cash_expenses
 | Field | Type | Mô tả |
 |-------|------|-------|
 | id | UUIDv7 | PK |
-| category | enum | than_gas / da / rau / nhap_nguyen_lieu / luong / dien / khac |
+| category | enum | nhapthit / nhapphu / than / da / dien / luong / khac (7 danh mục EXP_CAT — [expense.md](../features/expense.md)) |
 | description | string | Nội dung chi tiết |
 | amount | int | Số tiền |
 | source | enum | cash (tiền két) / bank (chuyển khoản) |
-| photo | string? | Ảnh hóa đơn |
+| photo | string? | Ảnh hóa đơn (R2). **Bắt buộc với NV order** |
+| recipient | string? | Người nhận (chi chuyển khoản) |
 | staff_id | FK → Staff | Người ghi |
+| status | enum | done (đã chi) / pending (chờ duyệt) / approved (đã duyệt) / rejected (từ chối). Chỉ `done`, `approved` tính vào két và sổ |
+| approval_id | FK → ApprovalRequest? | Yêu cầu duyệt khi vượt hạn mức |
 | approved_by | string? | Người duyệt |
+| ref_type | string? | Phiếu gốc nếu máy tự ghi: `raw_buy` / `ingredient_purchase` / `debt_pay` |
+| ref_id | string? | Id phiếu gốc |
 | created_at | timestamp | Thời gian |
 
 ## 10. Khuyến mãi
@@ -439,12 +496,21 @@ expected = opening_cash + cash_revenue + cash_deposits - cash_expenses
 |-------|------|-------|
 | id | UUIDv7 | PK |
 | name | string | Tên chương trình |
-| type | enum | pct (giảm %) / amt (giảm tiền) |
-| value | int | Mức giảm: phần nghìn nếu `pct` (100 = 10%), đồng nếu `amt` |
+| type | enum | pct (giảm %) / amt (giảm tiền) / gift (tặng món) / combo. Flash sale = `pct`/`amt` có `hours` |
+| value | int | Mức giảm: phần nghìn nếu `pct` (100 = 10%), đồng nếu `amt`; giá combo nếu `combo` |
+| max_discount | int? | Giảm tối đa (cho `pct`) |
+| buy | JSON? | `gift`: điều kiện mua [{unit_id, qty}] |
+| gift | JSON? | `gift`: món tặng [{unit_id, qty}] — 0₫ trên HĐ, vẫn gửi bếp |
+| combo | JSON? | `combo`: thành phần [{unit_id, qty}]; hiện riêng trên menu |
 | min_order | int | Đơn tối thiểu |
+| channels | JSON? | Kênh áp dụng (counter / dine_in / table / preorder / delivery); trống = mọi kênh |
 | hours | JSON? | [from, to] - giờ áp dụng |
+| weekdays | JSON? | Thứ áp dụng [1..7]; trống = mọi ngày |
 | start_date | date? | Ngày bắt đầu |
 | end_date | date? | Ngày kết thúc |
+| usage_limit | int? | Tổng lượt dùng tối đa |
+| per_customer | int? | Lượt/khách (cần SĐT tích điểm) |
+| used | int | Đã dùng bao nhiêu lượt |
 | active | bool | Đang chạy |
 | created_by | string | Chỉ chủ tạo |
 
@@ -482,6 +548,8 @@ expected = opening_cash + cash_revenue + cash_deposits - cash_expenses
 ## 12. Sổ sách
 
 ### FixedCost (Chi phí cố định hàng tháng)
+Lưu trong `Store.fixed_cost`.
+
 | Field | Type | Mô tả |
 |-------|------|-------|
 | rent | int | Tiền thuê mặt bằng |
@@ -502,6 +570,99 @@ Doanh thu bán hàng
 - Chi phí cố định / 30 ngày
 = Lãi ròng (ước tính)
 ```
+
+### BookEntry (Bút toán nhập tay / điều chỉnh / chuyển quỹ)
+| Field | Type | Mô tả |
+|-------|------|-------|
+| id | UUIDv7 | PK |
+| day | date | Ngày ghi sổ |
+| group | enum | 1 trong 21 nhóm BK_G ([bookkeeping.md](../features/bookkeeping.md)) |
+| direction | enum | in (thu) / out (chi) |
+| fund | enum | cash / bank / app / none |
+| amount | int | Số tiền (dương) |
+| description | string | Diễn giải |
+| doc | string? | Chứng từ (mã đối soát, số phiếu, ảnh) |
+| source | enum | manual / adj (điều chỉnh) / transfer (chuyển quỹ) / auto_saved (dòng máy ghi cần lưu: `appve`, `trano`, `taisan`, `chenhquy`, `boithuong`) |
+| period | string? | Tháng của chi phí `YYYY-MM` (lương, mặt bằng, điện nước) |
+| pair_id | string? | Cặp chuyển quỹ (1 chi + 1 thu) |
+| ref_type | string? | Gốc: `raw_buy`, `ingredient_purchase`, `asset`, `shift`, `app_settle` |
+| ref_id | string? | Id gốc |
+| staff_id | FK → Staff | Người ghi |
+| edited | bool | Đã sửa (ngày chưa khóa) |
+| deleted | bool | Đã xóa (ngày chưa khóa) |
+
+Dòng **auto** còn lại (`ban`, `coc`, `phiapp`, `hoantien`, `nguyenlieu`, `vanhanh`) **tính trực tiếp** từ Order, Payment, Expense, IngredientPurchase, RawBuy — không lưu 2 lần.
+
+### Asset (Tài sản)
+| Field | Type | Mô tả |
+|-------|------|-------|
+| id | UUIDv7 | PK |
+| name | string | Tên |
+| price | int | Giá mua |
+| months | int | Số tháng sử dụng (1–120) |
+| bought_on | date | Ngày mua |
+| paid_with | enum | bank / cash / existing (đã có từ trước) |
+| active | bool | Còn dùng |
+
+Khấu hao/tháng = price ÷ months (đường thẳng).
+
+### FundCheck (Đối chiếu quỹ mỗi tối)
+| Field | Type | Mô tả |
+|-------|------|-------|
+| id | UUIDv7 | PK |
+| day | date | Ngày |
+| fund | enum | cash / bank |
+| expected | int | Theo sổ |
+| actual | int | Thực tế |
+| diff | int | actual − expected |
+| staff_id | FK → Staff | Người đối chiếu |
+| created_at | timestamp | Thời gian |
+
+### BookLock (Khóa sổ)
+| Field | Type | Mô tả |
+|-------|------|-------|
+| id | UUIDv7 | PK |
+| kind | enum | day / month |
+| period | string | `YYYY-MM-DD` hoặc `YYYY-MM` |
+| snapshot | JSON | Doanh thu, lãi gộp, lãi ròng, hao hụt, tồn kho cuối |
+| locked_by | string | Người khóa |
+| locked_at | timestamp | Thời gian |
+| unlocked_by | string? | Người mở khóa (chỉ tháng) |
+| unlock_reason | string? | Lý do mở khóa (bắt buộc) |
+
+## 13. Duyệt từ xa
+
+### ApprovalRequest (Yêu cầu chờ duyệt)
+| Field | Type | Mô tả |
+|-------|------|-------|
+| id | UUIDv7 | PK |
+| type | enum | expense (chi vượt hạn mức) / stock_edit / stock_void / ingredient_purchase (phiếu > 2.000.000₫) — [approval-workflow.md](../features/approval-workflow.md) |
+| ref_id | string | Id phiếu liên quan |
+| payload | JSON | Nội dung cần duyệt (VD: số mới khi sửa phiếu kho) |
+| amount | int? | Số tiền |
+| reason | string | Lý do người xin ghi |
+| requested_by | FK → Staff | Người xin |
+| approver_base | enum | manager / owner — cấp được duyệt (QL xin → Chủ; chỉ 1 QL → Chủ) |
+| status | enum | pending / approved / rejected / expired |
+| decided_by | string? | Người duyệt / từ chối |
+| decided_at | timestamp? | Thời gian |
+| decision_reason | string? | Lý do (bắt buộc khi từ chối) |
+| expires_at | timestamp | created_at + 24h |
+| created_at | timestamp | Thời gian gửi |
+
+## 14. Chấm công ([attendance.md](../features/attendance.md))
+
+### Attendance (Lượt chấm công)
+| Field | Type | Mô tả |
+|-------|------|-------|
+| id | UUIDv7 | PK |
+| staff_id | FK → Staff | Nhân viên |
+| day | date | Ngày kinh doanh của giờ vào |
+| in_at | timestamp | Giờ vào |
+| out_at | timestamp? | Giờ ra |
+| clocked_by | FK → Staff | Người bấm |
+| edited | bool | Đã sửa giờ |
+| note | string? | Lý do sửa |
 
 ### PrintJob (Lệnh in)
 | Field | Type | Mô tả |

@@ -10,8 +10,8 @@ Tích điểm giảm giá → thu SĐT → follow Zalo OA → vào nhóm Zalo �
 
 | Hạng mục | Chi tiết |
 |----------|---------|
-| Tích | 10.000₫ = 1 điểm. Cộng tự động sau thu tiền |
-| Đổi | 100 điểm = 10.000₫. Máy tự gợi ý khi đủ |
+| Tích | 10.000₫ = 1 điểm, tính trên **số tiền khách thực trả** (sau KM và điểm), làm tròn xuống. Cộng tự động sau thu tiền |
+| Đổi | 100 điểm = 10.000₫. **Mỗi đơn chỉ dùng 100 điểm**. Máy tự trừ khi đủ |
 | Hết hạn | 12 tháng không giao dịch |
 
 ## Mốc thưởng

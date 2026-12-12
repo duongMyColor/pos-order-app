@@ -1,0 +1,57 @@
+{
+  // Cấu hình theo backend/02-tech-stack.md BTECH-05 (mẫu từ dự án aptis-exams).
+  // account_id KHÔNG ghi ở đây: đọc từ CLOUDFLARE_ACCOUNT_ID trong .env (dotenv).
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pos-app",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/ws", "/ws/*", "/webhooks/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pos-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "STORE_HUB", "class_name": "StoreHub" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["StoreHub"] }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "pos-files" }],
+  "ratelimits": [
+    { "name": "RL_PIN", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "RL_HOOK", "namespace_id": "1002", "simple": { "limit": 120, "period": 60 } }
+  ],
+  // */5: đối soát QR (PAY-03b), nhắc đơn hẹn. 0 17 * * * = 0:00 giờ VN: việc cuối ngày.
+  "triggers": { "crons": ["*/5 * * * *", "0 17 * * *"] },
+  // Cấu hình gốc = production. Khi dev, .dev.vars ghi đè APP_ENV=development.
+  "vars": { "APP_ENV": "production" },
+  "observability": { "enabled": true },
+  "env": {
+    "staging": {
+      "name": "pos-app-staging",
+      "vars": { "APP_ENV": "staging" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "pos-db-staging",
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "durable_objects": { "bindings": [{ "name": "STORE_HUB", "class_name": "StoreHub" }] },
+      "r2_buckets": [{ "binding": "FILES", "bucket_name": "pos-files-staging" }],
+      "ratelimits": [
+        { "name": "RL_PIN", "namespace_id": "2001", "simple": { "limit": 10, "period": 60 } },
+        { "name": "RL_HOOK", "namespace_id": "2002", "simple": { "limit": 120, "period": 60 } }
+      ]
+    }
+  }
+}

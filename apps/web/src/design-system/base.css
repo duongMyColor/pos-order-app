@@ -1,0 +1,67 @@
+@import './tokens.css';
+/* TYP-01: font tự host (latin + vietnamese), chỉ các độ đậm dùng: Be Vietnam Pro 400/600/700, Lexend 600/700. */
+@import '@fontsource/be-vietnam-pro/vietnamese-400.css';
+@import '@fontsource/be-vietnam-pro/latin-400.css';
+@import '@fontsource/be-vietnam-pro/vietnamese-600.css';
+@import '@fontsource/be-vietnam-pro/latin-600.css';
+@import '@fontsource/be-vietnam-pro/vietnamese-700.css';
+@import '@fontsource/be-vietnam-pro/latin-700.css';
+@import '@fontsource/lexend/vietnamese-600.css';
+@import '@fontsource/lexend/latin-600.css';
+@import '@fontsource/lexend/vietnamese-700.css';
+@import '@fontsource/lexend/latin-700.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-bg text-fg font-body text-base;
+    line-height: 1.45;
+    /* TYP-02: số thẳng cột */
+    font-variant-numeric: tabular-nums;
+    margin: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-display;
+    text-wrap: balance;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  button {
+    touch-action: manipulation;
+  }
+  input[type='number']::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+  }
+}
+
+@layer components {
+  /* Xem trước hóa đơn (CMP-P-17) — luôn nền trắng */
+  .paper {
+    @apply bg-paper text-paper-fg font-mono text-xs;
+    width: 300px;
+    padding: 16px 14px;
+    white-space: pre-wrap;
+  }
+}
+
+/* LAY-10: giảm chuyển động */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

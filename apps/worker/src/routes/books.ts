@@ -1,0 +1,951 @@
+/**
+ * EP-53 `GET /reports/books/*` và EP-54 `POST /books/lock` — features/bookkeeping.md, procedures/owner.md,
+ * features/shift-cashier.md "Chốt ngày". Sổ sách chỉ Chủ xem (bookkeeping.md "Tổng quan").
+ * Riêng "Chốt ngày" (checklist + khóa ngày): Quản lý / Chủ (shift-cashier.md "Ai: Quản lý / Chủ").
+ */
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { Hono, type Context } from 'hono';
+import { businessDate, ErrorCode, uuidv7 } from '@pos/shared';
+import { z } from 'zod';
+import type { AppEnv } from '../env';
+import { schema } from '../db/client';
+import { body, err, iso, now } from '../lib/http';
+import { denyDisplay, permLevel, requireBase, requireSession } from '../middleware/auth';
+import { idempotent } from '../middleware/idempotency';
+import { AuditType, auditStmt } from '../services/audit';
+import { assertBookOpen } from '../services/books-lock';
+import {
+  addDays,
+  appReceivables,
+  computePL,
+  fundBalances,
+  isDay,
+  isMonth,
+  listLines,
+  loadStore,
+  lockState,
+  monthEnd,
+  monthStart,
+  previousPeriod,
+  resolvePeriod,
+  soldIn,
+  spanDays,
+  type BookLine,
+  type PL,
+  type StoreBooks,
+} from '../services/books-calc';
+
+const s = schema;
+export const bookRoutes = new Hono<AppEnv>();
+bookRoutes.use('*', requireSession, denyDisplay);
+const owner = requireBase('owner');
+
+const today = () => businessDate(now());
+const ctx = (c: Context<AppEnv>) => ({ db: c.get('db'), storeId: c.get('device').store_id, me: c.get('session') });
+const who = (c: Context<AppEnv>) => ({ id: c.get('session').staff_id, name: c.get('session').staff_name });
+
+/** Tên 21 nhóm bút toán (BK_G). */
+export const GROUP_LABEL: Record<string, string> = {
+  ban: 'Bán hàng',
+  thukhac: 'Thu khác',
+  coc: 'Tiền cọc',
+  appve: 'App trả tiền về',
+  von: 'Góp vốn',
+  phiapp: 'Phí app Grab/Shopee',
+  hoantien: 'Hoàn tiền khách',
+  nguyenlieu: 'Nguyên liệu, thịt, hàng hóa',
+  vanhanh: 'Vận hành (than, gas, đá…)',
+  luong: 'Lương nhân viên',
+  matbang: 'Thuê mặt bằng',
+  diennuoc: 'Điện, nước, internet',
+  khac: 'Chi khác',
+  thue: 'Nộp thuế',
+  trano: 'Trả nợ NCC',
+  rutvon: 'Rút vốn',
+  taisan: 'Mua tài sản',
+  chuyenquy: 'Chuyển quỹ',
+  chenhquy: 'Chênh lệch quỹ khi chốt ca',
+  boithuong: 'NV bồi thường',
+  dieuchinh: 'Điều chỉnh',
+};
+/** Form thêm khoản (bookkeeping.md mục 2). `boithuong` là thu (shift-cashier.md "NV bồi thường"). */
+const MANUAL_IN = ['thukhac', 'von', 'appve', 'boithuong'] as const;
+const MANUAL_OUT = ['luong', 'matbang', 'diennuoc', 'khac', 'vanhanh', 'thue', 'rutvon'] as const;
+const PERIOD_GROUPS = ['luong', 'matbang', 'diennuoc'];
+const FUND_LABEL: Record<string, string> = { cash: 'Tiền mặt', bank: 'Ngân hàng', app: 'Trên app', none: 'Không ảnh hưởng quỹ' };
+
+async function staffNames(c: Context<AppEnv>) {
+  const rows = await c.get('db').select({ id: s.staff.id, name: s.staff.name }).from(s.staff).where(eq(s.staff.store_id, c.get('device').store_id)).all();
+  return new Map(rows.map((r) => [r.id, r.name]));
+}
+
+const periodOf = (c: Context<AppEnv>) => resolvePeriod({ period: c.req.query('period'), from: c.req.query('from'), to: c.req.query('to') }, today());
+
+/** % thay đổi so với kỳ trước, phần nghìn (null nếu kỳ trước = 0). */
+const pct = (cur: number, prev: number) => (prev === 0 ? null : Math.round(((cur - prev) * 1000) / Math.abs(prev)));
+
+function plRows(cur: PL, prev: PL) {
+  const rows: Array<{ key: string; label: string; value: number; prev: number; pct: number | null; kind: 'line' | 'total' | 'minus'; note?: string }> = [];
+  const add = (key: string, label: string, v: (p: PL) => number, kind: 'line' | 'total' | 'minus' = 'line', note?: string) =>
+    rows.push({ key, label, value: v(cur), prev: v(prev), pct: pct(v(cur), v(prev)), kind, note });
+  const est = (k: string) => (cur.estimated.includes(k) ? 'Tạm phân bổ theo ngày (chưa ghi thực chi)' : undefined);
+  add('revenue', 'Doanh thu bán hàng', (p) => p.revenue);
+  add('app_fee', 'Phí app Grab, Shopee', (p) => p.app_fee, 'minus');
+  add('other_income', 'Thu khác', (p) => p.other_income);
+  add('adj_in', 'Điều chỉnh (thu)', (p) => p.adj_in);
+  add('net_revenue', 'Doanh thu thuần', (p) => p.net_revenue, 'total');
+  add('cogs', 'Giá vốn', (p) => p.cogs, 'minus', 'Thịt bán × giá vốn/kg + hàng bỏ, NV ăn, hao hụt + NL theo tiền nhập trong kỳ (NL theo định mức: mở rộng sau)');
+  add('gross', 'Lãi gộp', (p) => p.gross, 'total');
+  add('vanhanh', 'Vận hành (than, gas, đá…)', (p) => p.opex.vanhanh, 'minus');
+  add('luong', 'Lương nhân viên', (p) => p.opex.luong, 'minus', est('luong'));
+  add('matbang', 'Thuê mặt bằng', (p) => p.opex.matbang, 'minus', est('matbang'));
+  add('diennuoc', 'Điện, nước, internet', (p) => p.opex.diennuoc, 'minus', est('diennuoc'));
+  add('khac', 'Chi khác', (p) => p.opex.khac, 'minus', est('khac'));
+  add('depreciation', 'Khấu hao tài sản', (p) => p.opex.depreciation, 'minus');
+  add('fund_diff', 'Thừa/thiếu quỹ khi chốt ca', (p) => p.opex.fund_diff, 'minus');
+  add('adj_out', 'Điều chỉnh (chi)', (p) => p.opex.adj_out, 'minus');
+  add('profit_before_tax', 'Lãi trước thuế', (p) => p.profit_before_tax, 'total');
+  add('tax', 'Thuế ước tính', (p) => p.tax, 'minus');
+  add('profit_after_tax', 'Lãi sau thuế', (p) => p.profit_after_tax, 'total');
+  return rows;
+}
+
+// ================================================================ Tổng quan nhanh + thiết lập lần đầu
+bookRoutes.get('/reports/books/summary', owner, async (c) => {
+  const { db, storeId } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const d = today();
+  const [pl, bal, app, rawDebt, ingDebt, checks, assetsN] = await Promise.all([
+    computePL(db, st, monthStart(d.slice(0, 7)), d),
+    fundBalances(db, st, d),
+    appReceivables(db, st),
+    db.all<{ n: number; total: number }>(sql`SELECT count(*) AS n, coalesce(sum(amount), 0) AS total FROM raw_buys WHERE store_id = ${storeId} AND payment = 'debt' AND paid = 0 AND void = 0`),
+    db.all<{ n: number; total: number }>(
+      sql`SELECT count(DISTINCT batch_id) AS n, coalesce(sum(total), 0) AS total FROM ingredient_purchases WHERE store_id = ${storeId} AND payment = 'debt' AND paid = 0 AND void = 0`,
+    ),
+    db.all<{ fund: string }>(sql`SELECT DISTINCT fund FROM fund_checks WHERE store_id = ${storeId} AND day = ${d}`),
+    db.all<{ n: number }>(sql`SELECT count(*) AS n FROM assets WHERE store_id = ${storeId}`),
+  ]);
+  const funds = new Set(checks.map((x) => x.fund));
+  const fixedSet = st.fixed.rent + st.fixed.salary + st.fixed.util + st.fixed.other > 0;
+  return c.json({
+    profit_after_tax_month: pl.profit_after_tax,
+    cash_on_hand: { cash: bal.cash, bank: bal.bank, total: bal.cash + bal.bank },
+    debts: { count: Number(rawDebt[0]?.n ?? 0) + Number(ingDebt[0]?.n ?? 0), total: Number(rawDebt[0]?.total ?? 0) + Number(ingDebt[0]?.total ?? 0) },
+    app_owes: app.reduce((a, x) => a + Math.max(0, x.outstanding), 0),
+    fund_check_tonight: { cash: funds.has('cash'), bank: funds.has('bank'), done: funds.has('cash') && funds.has('bank') },
+    setup: {
+      opening: st.opening_cash != null || st.opening_bank != null,
+      fixed_cost: fixedSet,
+      tax: st.tax_vat + st.tax_pit > 0,
+      assets: Number(assetsN[0]?.n ?? 0) > 0,
+    },
+  });
+});
+
+// ================================================================ 1. Kết quả kinh doanh
+bookRoutes.get('/reports/books/pl', owner, async (c) => {
+  const { db, storeId } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const p = periodOf(c);
+  const pp = previousPeriod(p);
+  const [cur, prev, byDay, payDay, items, itemMeat, prods, countsDay, rawDay, lk] = await Promise.all([
+    computePL(db, st, p.from, p.to),
+    computePL(db, st, pp.from, pp.to),
+    db.all<{ day: string; n: number; total: number }>(
+      sql`SELECT ${sql.raw(`(CASE WHEN o.type = 'preorder' AND o.closed_at IS NOT NULL THEN date((o.closed_at + 25200000) / 1000, 'unixepoch') ELSE o.business_date END)`)} AS day,
+          count(*) AS n, sum(o.total) AS total FROM orders o WHERE ${soldIn(storeId, p.from, p.to)} GROUP BY 1`,
+    ),
+    db.all<{ day: string; method: string; total: number }>(
+      sql`SELECT business_date AS day, method, sum(amount) AS total FROM payments WHERE store_id = ${storeId} AND business_date BETWEEN ${p.from} AND ${p.to} GROUP BY 1, 2`,
+    ),
+    db.all<{ item_id: string; name: string; qty: number; rev: number }>(
+      sql`SELECT oi.item_id AS item_id, max(oi.item_name) AS name, sum(oi.qty) AS qty, sum(oi.qty * oi.unit_price) AS rev
+          FROM order_items oi JOIN orders o ON o.id = oi.order_id WHERE ${soldIn(storeId, p.from, p.to)} AND oi.status <> 'void' GROUP BY oi.item_id`,
+    ),
+    db.all<{ item_id: string; pid: string; grams: number }>(
+      sql`SELECT oi.item_id AS item_id, us.product_id AS pid, sum(oi.qty * us.grams) AS grams
+          FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN unit_stock us ON us.store_id = oi.store_id AND us.unit_id = oi.unit_id
+          WHERE ${soldIn(storeId, p.from, p.to)} AND oi.status <> 'void' GROUP BY 1, 2`,
+    ),
+    db.select({ id: s.finishedProducts.id, cost: s.finishedProducts.cost, per_con: s.finishedProducts.per_con, name: s.finishedProducts.name }).from(s.finishedProducts).where(eq(s.finishedProducts.store_id, storeId)).all(),
+    db.all<{ day: string; shrink: number; inq: number }>(
+      sql`SELECT business_date AS day, sum(variance) AS shrink, sum(in_qty) AS inq FROM stock_counts WHERE store_id = ${storeId} AND business_date BETWEEN ${p.from} AND ${p.to} GROUP BY 1`,
+    ),
+    db.all<{ day: string; missing: number }>(
+      sql`SELECT business_date AS day, sum(CASE WHEN counted < expected THEN expected - counted ELSE 0 END) AS missing FROM raw_counts
+          WHERE store_id = ${storeId} AND business_date BETWEEN ${p.from} AND ${p.to} GROUP BY 1`,
+    ),
+    lockState(db, st),
+  ]);
+
+  // Lãi gộp theo món (giá vốn thịt theo quy đổi; món phụ chưa có giá vốn riêng trong dữ liệu).
+  const cost = new Map(prods.map((x) => [x.id, x.cost]));
+  const itemCost = new Map<string, number>();
+  for (const r of itemMeat) itemCost.set(r.item_id, (itemCost.get(r.item_id) ?? 0) + Math.round((Number(r.grams) * (cost.get(r.pid) ?? 0)) / 1000));
+  const itemRows = items.map((i) => {
+    const cst = itemCost.get(i.item_id) ?? 0;
+    const rev = Number(i.rev);
+    return { item_id: i.item_id, name: i.name, qty: Number(i.qty), revenue: rev, cost: cst, gross: rev - cst, margin: rev ? Math.round(((rev - cst) * 1000) / rev) : 0 };
+  });
+  const totalItemGross = itemRows.reduce((a, x) => a + x.gross, 0);
+  itemRows.sort((a, b) => b.gross - a.gross);
+
+  // Theo ngày.
+  const days: Array<Record<string, unknown>> = [];
+  const nDays = Math.min(spanDays(p.from, p.to), 62);
+  const grossRatio = cur.net_revenue ? cur.gross / cur.net_revenue : 0;
+  for (let i = 0; i < nDays; i++) {
+    const d = addDays(p.to, -i);
+    if (d < p.from) break;
+    const o = byDay.find((x) => x.day === d);
+    const pm = (m: string[]) => payDay.filter((x) => x.day === d && m.includes(x.method)).reduce((a, x) => a + Number(x.total), 0);
+    const ct = countsDay.find((x) => x.day === d);
+    days.push({
+      day: d,
+      revenue: Number(o?.total ?? 0),
+      orders: Number(o?.n ?? 0),
+      cash: pm(['cash', 'cod']),
+      qr: pm(['qr', 'mix']),
+      app: pm(['app']),
+      gross_est: Math.round(Number(o?.total ?? 0) * grossRatio),
+      shrink_g: ct ? Number(ct.shrink) : null,
+      shrink_pct: ct && Number(ct.inq) > 0 ? Math.round((Number(ct.shrink) * 1000) / Number(ct.inq)) : null,
+      raw_missing: Number(rawDay.find((x) => x.day === d)?.missing ?? 0),
+      locked: lk.isLocked(d),
+    });
+  }
+
+  // Điểm hòa vốn: (cố định/30 + khấu hao/30 + vận hành TB/ngày) ÷ tỷ lệ lãi gộp.
+  const fixedMonth = st.fixed.rent + st.fixed.salary + st.fixed.util + st.fixed.other;
+  const depMonth = cur.days ? (cur.opex.depreciation / cur.days) * 30 : 0;
+  const daily = fixedMonth / 30 + depMonth / 30 + (cur.days ? cur.opex.vanhanh / cur.days : 0);
+  const ratio = cur.net_revenue > 0 ? cur.gross / cur.net_revenue : 0;
+  const breakeven = ratio > 0 ? Math.round(daily / ratio) : null;
+  // ≈ Y con vịt: doanh thu bình quân 1 con của thành phẩm có per_con (vịt) trong kỳ.
+  const duck = prods.find((x) => x.per_con && /vịt/i.test(x.name)) ?? prods.find((x) => x.per_con);
+  const duckSold = duck ? cur.meat_by_product.find((x) => x.product_id === duck.id)?.sold_g ?? 0 : 0;
+  const duckRev = duck ? itemRows.filter((r) => (itemMeat.some((m) => m.item_id === r.item_id && m.pid === duck.id))).reduce((a, r) => a + r.revenue, 0) : 0;
+  const revPerCon = duck?.per_con && duckSold > 0 ? (duckRev / duckSold) * duck.per_con : 0;
+
+  // Kiểm tra chéo giá vốn: theo tiền mua vs máy tính theo món bán (≤3% khớp, 3–6% cần xem, >6% có vấn đề).
+  const byPurchase = cur.purchases.raw + cur.purchases.meat_expense + cur.purchases.ingredients;
+  const crossDiff = cur.cogs ? Math.round((Math.abs(byPurchase - cur.cogs) * 1000) / cur.cogs) : null;
+
+  return c.json({
+    period: p,
+    prev_period: pp,
+    rows: plRows(cur, prev),
+    pl: cur,
+    breakeven: breakeven == null ? null : { per_day: breakeven, ducks: revPerCon > 0 ? Math.ceil(breakeven / revPerCon) : null, gross_ratio: Math.round(ratio * 1000) },
+    channels: cur.channels,
+    cost_check: {
+      by_purchase: byPurchase,
+      by_sales: cur.cogs,
+      diff_permille: crossDiff,
+      status: crossDiff == null ? 'na' : crossDiff <= 30 ? 'ok' : crossDiff <= 60 ? 'warn' : 'bad',
+      note: 'Theo tiền mua chưa trừ chênh lệch tồn đầu/tồn cuối (chưa lưu giá trị tồn theo ngày)',
+    },
+    items: itemRows.slice(0, 30).map((r) => ({ ...r, share: totalItemGross ? Math.round((r.gross * 1000) / totalItemGross) : 0 })),
+    days,
+  });
+});
+
+// ================================================================ 2. Sổ thu chi
+bookRoutes.get('/reports/books/ledger', owner, async (c) => {
+  const { db, storeId } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const p = periodOf(c);
+  const [lines, names, lk] = await Promise.all([listLines(db, st, p.from, p.to), staffNames(c), lockState(db, st)]);
+  const group = c.req.query('group');
+  const kind = c.req.query('kind') ?? 'all';
+  const q = (c.req.query('q') ?? '').trim().toLowerCase();
+  const filtered = lines.filter(
+    (l) =>
+      (!group || l.grp === group) &&
+      (kind === 'all' || (kind === 'auto' ? l.src === 'auto' || l.src === 'auto_saved' : l.src === 'manual' || l.src === 'adj' || l.src === 'transfer')) &&
+      (!q || l.descr.toLowerCase().includes(q) || (l.doc ?? '').toLowerCase().includes(q)),
+  );
+  const live = filtered.filter((l) => !l.deleted);
+  const tin = live.filter((l) => l.dir === 'in' && l.fund !== 'none').reduce((a, l) => a + l.amount, 0);
+  const tout = live.filter((l) => l.dir === 'out' && l.fund !== 'none').reduce((a, l) => a + l.amount, 0);
+  return c.json({
+    period: p,
+    totals: { count: live.length, in: tin, out: tout, net: tin - tout },
+    items: filtered.map((l) => pubLine(l, names, lk.isLocked(l.day))),
+    truncated: lines.length >= 3000,
+  });
+});
+
+function pubLine(l: BookLine, names: Map<string, string>, locked: boolean) {
+  const stored = l.src !== 'auto';
+  return {
+    id: l.id,
+    day: l.day,
+    at: iso(Number(l.at)),
+    group: l.grp,
+    group_label: GROUP_LABEL[l.grp] ?? l.grp,
+    direction: l.dir,
+    fund: l.fund,
+    amount: l.amount,
+    description: l.descr,
+    doc: l.doc,
+    source: l.src,
+    staff: l.staff_id ? names.get(l.staff_id) ?? '' : '',
+    period: l.period,
+    pair_id: l.pair_id,
+    edited: Boolean(l.edited),
+    deleted: Boolean(l.deleted),
+    locked,
+    // Thao tác: ngày chưa khóa → Sửa/Xóa (dòng nhập tay); chuyển quỹ chỉ Xóa; dòng auto không sửa/xóa.
+    can_edit: stored && !locked && !l.deleted && (l.src === 'manual' || l.src === 'adj'),
+    can_delete: stored && !locked && !l.deleted && (l.src === 'manual' || l.src === 'adj' || l.src === 'transfer'),
+    can_adjust: locked && !l.deleted,
+  };
+}
+
+const EntryBase = z.object({
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  group: z.enum([...MANUAL_IN, ...MANUAL_OUT, 'dieuchinh']),
+  /** Chỉ dùng với nhóm `dieuchinh` (cả hai chiều). */
+  direction: z.enum(['in', 'out']).optional(),
+  fund: z.enum(['cash', 'bank', 'none']),
+  amount: z.number().int().min(1).max(10_000_000_000),
+  description: z.string().trim().min(1).max(200),
+  doc: z.string().trim().max(200).nullable().optional(),
+  /** Tháng của chi phí `YYYY-MM` (lương, mặt bằng, điện nước). */
+  period: z.string().regex(/^\d{4}-\d{2}$/).nullable().optional(),
+  /** `appve`: app nào trả (GrabFood / ShopeeFood). */
+  app_source: z.string().max(40).nullable().optional(),
+});
+const EntryCreate = EntryBase.extend({ id: z.string().min(1).max(64) });
+
+function normalizeEntry(e: z.infer<typeof EntryBase>) {
+  const direction = e.group === 'dieuchinh' ? e.direction : (MANUAL_IN as readonly string[]).includes(e.group) ? 'in' : 'out';
+  if (!direction) throw err.bad('Dòng điều chỉnh: chọn thu hay chi');
+  if (e.fund === 'none' && e.group !== 'dieuchinh') throw err.bad('Chọn quỹ: Tiền mặt hoặc Ngân hàng');
+  if (e.group === 'appve' && e.fund !== 'bank') throw err.bad('App trả tiền về: ghi vào quỹ Ngân hàng');
+  if (e.group === 'appve' && !e.app_source?.trim()) throw err.bad('Chọn app đã trả (GrabFood / ShopeeFood)');
+  if (e.day > today()) throw err.rule(ErrorCode.VALIDATION, 'Không ghi ngày tương lai');
+  return {
+    direction: direction as 'in' | 'out',
+    period: PERIOD_GROUPS.includes(e.group) ? e.period ?? null : null,
+    ref_type: e.group === 'appve' ? 'app_settle' : null,
+    ref_id: e.group === 'appve' ? e.app_source!.trim() : null,
+  };
+}
+
+bookRoutes.post('/books/entries', owner, idempotent, async (c) => {
+  const req = await body(c, EntryCreate);
+  const { db, storeId, me } = ctx(c);
+  const n = normalizeEntry(req);
+  await assertBookOpen(c, req.day);
+  const t = now();
+  await db.batch([
+    db.insert(s.bookEntries).values({
+      id: req.id,
+      store_id: storeId,
+      day: req.day,
+      group: req.group,
+      direction: n.direction,
+      fund: req.fund,
+      amount: req.amount,
+      description: req.description,
+      doc: req.doc || null,
+      source: req.group === 'dieuchinh' ? 'adj' : 'manual',
+      period: n.period,
+      ref_type: n.ref_type,
+      ref_id: n.ref_id,
+      staff_id: me.staff_id,
+      created_at: t,
+      updated_at: t,
+    }),
+    auditStmt(db, { store_id: storeId, type: AuditType.BOOK_EDIT, at: t, staff: who(c), amount: req.amount, reason: `Thêm ${GROUP_LABEL[req.group]}: ${req.description}`, data: { action: 'create', id: req.id, day: req.day, group: req.group, fund: req.fund } }),
+  ]);
+  return c.json({ ok: true, id: req.id }, 201);
+});
+
+async function getEntry(c: Context<AppEnv>, id: string) {
+  const e = await c.get('db').select().from(s.bookEntries).where(and(eq(s.bookEntries.id, id), eq(s.bookEntries.store_id, c.get('device').store_id))).get();
+  if (!e) throw err.notFound('Không tìm thấy dòng sổ (dòng máy ghi không sửa/xóa được)');
+  if (e.deleted) throw err.conflict(ErrorCode.CONFLICT, 'Dòng đã xóa');
+  return e;
+}
+
+const EntryEdit = EntryBase.extend({ reason: z.string().trim().min(1).max(200) });
+bookRoutes.post('/books/entries/:id/edit', owner, async (c) => {
+  const req = await body(c, EntryEdit);
+  const { db, storeId } = ctx(c);
+  const e = await getEntry(c, c.req.param('id'));
+  if (e.source === 'transfer') throw err.conflict(ErrorCode.CONFLICT, 'Dòng chuyển quỹ không sửa — xóa rồi tạo lại');
+  if (e.source !== 'manual' && e.source !== 'adj') throw err.conflict(ErrorCode.CONFLICT, 'Dòng máy ghi không sửa được');
+  if ((e.group === 'dieuchinh') !== (req.group === 'dieuchinh')) throw err.bad('Không đổi dòng thường thành dòng điều chỉnh');
+  const n = normalizeEntry(req);
+  await assertBookOpen(c, e.day);
+  await assertBookOpen(c, req.day);
+  const t = now();
+  const before = { day: e.day, group: e.group, direction: e.direction, fund: e.fund, amount: e.amount, description: e.description, doc: e.doc, period: e.period };
+  const after = { day: req.day, group: req.group, direction: n.direction, fund: req.fund, amount: req.amount, description: req.description, doc: req.doc || null, period: n.period };
+  await db.batch([
+    db
+      .update(s.bookEntries)
+      .set({ ...after, ref_type: n.ref_type, ref_id: n.ref_id, edited: true, updated_at: t })
+      .where(and(eq(s.bookEntries.id, e.id), eq(s.bookEntries.deleted, false))),
+    auditStmt(db, { store_id: storeId, type: AuditType.BOOK_EDIT, at: t, staff: who(c), amount: req.amount, reason: req.reason, data: { action: 'edit', id: e.id, before, after } }),
+  ]);
+  return c.json({ ok: true });
+});
+
+const ReasonReq = z.object({ reason: z.string().trim().min(1).max(200) });
+bookRoutes.post('/books/entries/:id/delete', owner, async (c) => {
+  const { reason } = await body(c, ReasonReq);
+  const { db, storeId } = ctx(c);
+  const e = await getEntry(c, c.req.param('id'));
+  if (e.source !== 'manual' && e.source !== 'adj' && e.source !== 'transfer') throw err.conflict(ErrorCode.CONFLICT, 'Dòng máy ghi không xóa được');
+  await assertBookOpen(c, e.day);
+  const t = now();
+  // Chuyển quỹ: xóa cả cặp.
+  const target = e.pair_id ? and(eq(s.bookEntries.store_id, storeId), eq(s.bookEntries.pair_id, e.pair_id)) : eq(s.bookEntries.id, e.id);
+  await db.batch([
+    db.update(s.bookEntries).set({ deleted: true, updated_at: t }).where(target!),
+    auditStmt(db, { store_id: storeId, type: AuditType.BOOK_EDIT, at: t, staff: who(c), amount: e.amount, reason, data: { action: 'delete', id: e.id, pair_id: e.pair_id, day: e.day, group: e.group, description: e.description } }),
+  ]);
+  return c.json({ ok: true });
+});
+
+// ⇄ Chuyển quỹ: 2 dòng (1 chi + 1 thu) cùng pair_id. Không ghi ngày tương lai, không ghi ngày đã khóa.
+const TransferReq = z.object({
+  id: z.string().min(1).max(64),
+  from: z.enum(['cash', 'bank']),
+  amount: z.number().int().min(1).max(10_000_000_000),
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  description: z.string().trim().max(200).optional(),
+});
+bookRoutes.post('/books/transfers', owner, idempotent, async (c) => {
+  const req = await body(c, TransferReq);
+  const { db, storeId, me } = ctx(c);
+  if (req.day > today()) throw err.rule(ErrorCode.VALIDATION, 'Không ghi ngày tương lai');
+  await assertBookOpen(c, req.day);
+  const to = req.from === 'cash' ? 'bank' : 'cash';
+  const desc = req.description?.trim() || `Chuyển ${FUND_LABEL[req.from]} → ${FUND_LABEL[to]}`;
+  const t = now();
+  const base = { store_id: storeId, day: req.day, group: 'chuyenquy' as const, amount: req.amount, description: desc, source: 'transfer' as const, pair_id: req.id, staff_id: me.staff_id, created_at: t, updated_at: t };
+  await db.batch([
+    db.insert(s.bookEntries).values({ ...base, id: uuidv7(t), direction: 'out', fund: req.from }),
+    db.insert(s.bookEntries).values({ ...base, id: uuidv7(t + 1), direction: 'in', fund: to }),
+    auditStmt(db, { store_id: storeId, type: AuditType.BOOK_EDIT, at: t, staff: who(c), amount: req.amount, reason: desc, data: { action: 'transfer', pair_id: req.id, from: req.from, to, day: req.day } }),
+  ]);
+  return c.json({ ok: true, pair_id: req.id }, 201);
+});
+
+// ================================================================ 3. Sổ quỹ + đối chiếu mỗi tối
+bookRoutes.get('/reports/books/fund', owner, async (c) => {
+  const { db, storeId } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const fund = c.req.query('fund') === 'bank' ? 'bank' : 'cash';
+  const p = periodOf(c);
+  const d = today();
+  const [open, close, nowBal, lines, names, checks] = await Promise.all([
+    fundBalances(db, st, addDays(p.from, -1)),
+    fundBalances(db, st, p.to),
+    fundBalances(db, st, d),
+    listLines(db, st, p.from, p.to),
+    staffNames(c),
+    db.select().from(s.fundChecks).where(and(eq(s.fundChecks.store_id, storeId), eq(s.fundChecks.fund, fund))).orderBy(sql`${s.fundChecks.created_at} desc`).limit(20).all(),
+  ]);
+  const mine = lines.filter((l) => l.fund === fund && !l.deleted);
+  const tin = mine.filter((l) => l.dir === 'in').reduce((a, l) => a + l.amount, 0);
+  const tout = mine.filter((l) => l.dir === 'out').reduce((a, l) => a + l.amount, 0);
+  return c.json({
+    fund,
+    period: p,
+    opening: open[fund],
+    in: tin,
+    out: tout,
+    closing: close[fund],
+    expected_today: nowBal[fund],
+    lines: mine.map((l) => ({ id: l.id, day: l.day, at: iso(Number(l.at)), group: l.grp, group_label: GROUP_LABEL[l.grp] ?? l.grp, direction: l.dir, amount: l.amount, description: l.descr, staff: l.staff_id ? names.get(l.staff_id) ?? '' : '' })),
+    checks: checks.map((x) => ({ id: x.id, day: x.day, expected: x.expected, actual: x.actual, diff: x.diff, staff: names.get(x.staff_id) ?? '', at: iso(x.created_at) })),
+  });
+});
+
+const FundCheckReq = z.object({ fund: z.enum(['cash', 'bank']), actual: z.number().int().min(-10_000_000_000).max(10_000_000_000) });
+bookRoutes.post('/books/fund-checks', owner, idempotent, async (c) => {
+  const req = await body(c, FundCheckReq);
+  const { db, storeId, me } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const d = today();
+  const bal = await fundBalances(db, st, d);
+  const expected = bal[req.fund];
+  const diff = req.actual - expected;
+  const t = now();
+  await db.insert(s.fundChecks).values({ id: uuidv7(t), store_id: storeId, day: d, fund: req.fund, expected, actual: req.actual, diff, staff_id: me.staff_id, created_at: t, updated_at: t }).run();
+  return c.json({ ok: true, expected, actual: req.actual, diff, status: diff === 0 ? 'match' : 'diff' }, 201);
+});
+
+// ================================================================ 4. Công nợ
+bookRoutes.get('/reports/books/debts', owner, async (c) => {
+  const { db, storeId } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const [raw, ing, app, names, rawNames] = await Promise.all([
+    db.select().from(s.rawBuys).where(and(eq(s.rawBuys.store_id, storeId), eq(s.rawBuys.payment, 'debt'), eq(s.rawBuys.paid, false), eq(s.rawBuys.void, false))).orderBy(s.rawBuys.business_date).all(),
+    db.all<{ batch_id: string; day: string; supplier: string; total: number; lines: number; staff_id: string; photo: string | null }>(
+      sql`SELECT batch_id, min(business_date) AS day, max(supplier) AS supplier, sum(total) AS total, count(*) AS lines, max(staff_id) AS staff_id, max(photo) AS photo
+          FROM ingredient_purchases WHERE store_id = ${storeId} AND payment = 'debt' AND paid = 0 AND void = 0 GROUP BY batch_id ORDER BY day`,
+    ),
+    appReceivables(db, st),
+    staffNames(c),
+    db.select({ id: s.rawMeats.id, name: s.rawMeats.name }).from(s.rawMeats).where(eq(s.rawMeats.store_id, storeId)).all(),
+  ]);
+  const rn = new Map(rawNames.map((r) => [r.id, r.name]));
+  return c.json({
+    farm: raw.map((r) => ({
+      kind: 'raw',
+      id: r.id,
+      day: r.business_date,
+      supplier: r.supplier,
+      item: `${rn.get(r.raw_id) ?? r.raw_id} · ${r.con} con`,
+      amount: r.amount,
+      staff: names.get(r.staff_id) ?? '',
+      photo: r.photo,
+      flagged: Boolean(r.flag) && !r.farm_checked,
+    })),
+    ingredients: ing.map((r) => ({ kind: 'ingredient', id: r.batch_id, day: r.day, supplier: r.supplier, item: `${r.lines} mặt hàng`, amount: Number(r.total), staff: names.get(r.staff_id) ?? '', photo: r.photo, flagged: false })),
+    apps: app,
+    total_owed: raw.reduce((a, r) => a + r.amount, 0) + ing.reduce((a, r) => a + Number(r.total), 0),
+    app_owes: app.reduce((a, x) => a + Math.max(0, x.outstanding), 0),
+  });
+});
+
+// Trả nợ NCC: chọn Chuyển khoản hoặc Tiền két → máy ghi Sổ chi hôm nay (ingredients.md "Trả nợ nhà cung cấp").
+const DebtPayReq = z.object({ kind: z.enum(['raw', 'ingredient']), id: z.string().min(1).max(64), method: z.enum(['bank', 'cash']) });
+bookRoutes.post('/books/debts/pay', owner, idempotent, async (c) => {
+  const req = await body(c, DebtPayReq);
+  const { db, storeId, me } = ctx(c);
+  const t = now();
+  const d = businessDate(t);
+  await assertBookOpen(c, d);
+  let amount = 0;
+  let supplier = '';
+  let category: 'nhapthit' | 'nhapphu' = 'nhapthit';
+  const stmts: any[] = [];
+  if (req.kind === 'raw') {
+    const r = await db.select().from(s.rawBuys).where(and(eq(s.rawBuys.id, req.id), eq(s.rawBuys.store_id, storeId))).get();
+    if (!r || r.void) throw err.notFound('Không tìm thấy phiếu mua thịt sống');
+    if (r.payment !== 'debt' || r.paid) throw err.conflict(ErrorCode.CONFLICT, 'Phiếu không còn nợ');
+    // raw-meat.md: lệch với hóa đơn trại → chưa cho trả.
+    if (r.flag && !r.farm_checked) throw err.rule(ErrorCode.VALIDATION, 'Phiếu đang lệch với hóa đơn trại — đối chiếu trước khi trả');
+    amount = r.amount;
+    supplier = r.supplier;
+    stmts.push(db.update(s.rawBuys).set({ paid: true, paid_at: t, updated_at: t }).where(and(eq(s.rawBuys.id, r.id), eq(s.rawBuys.paid, false))));
+  } else {
+    const rows = await db.select().from(s.ingredientPurchases).where(and(eq(s.ingredientPurchases.store_id, storeId), eq(s.ingredientPurchases.batch_id, req.id), eq(s.ingredientPurchases.void, false))).all();
+    const open = rows.filter((r) => r.payment === 'debt' && !r.paid);
+    if (!open.length) throw err.conflict(ErrorCode.CONFLICT, 'Phiếu không còn nợ');
+    amount = open.reduce((a, r) => a + r.total, 0);
+    supplier = open[0]!.supplier;
+    category = 'nhapphu';
+    stmts.push(
+      db
+        .update(s.ingredientPurchases)
+        .set({ paid: true, paid_at: t, updated_at: t })
+        .where(and(eq(s.ingredientPurchases.store_id, storeId), eq(s.ingredientPurchases.batch_id, req.id), eq(s.ingredientPurchases.payment, 'debt'), eq(s.ingredientPurchases.paid, false))),
+    );
+  }
+  // Tiền két → phải có ca đang mở để trừ vào két (shift-cashier.md công thức két).
+  let shiftId: string | null = null;
+  if (req.method === 'cash') {
+    const sh = await db.select({ id: s.shifts.id }).from(s.shifts).where(and(eq(s.shifts.store_id, storeId), isNull(s.shifts.closed_at))).get();
+    if (!sh) throw err.conflict(ErrorCode.SHIFT_NOT_OPEN, 'Chưa mở ca, chưa trả bằng tiền két được');
+    shiftId = sh.id;
+  }
+  const expId = uuidv7(t);
+  stmts.push(
+    db.insert(s.expenses).values({
+      id: expId,
+      store_id: storeId,
+      business_date: d,
+      shift_id: shiftId,
+      category,
+      description: `Trả nợ ${supplier}`,
+      amount,
+      source: req.method,
+      recipient: req.method === 'bank' ? supplier : null,
+      staff_id: me.staff_id,
+      status: 'done',
+      ref_type: 'debt_pay',
+      ref_id: req.id,
+      created_at: t,
+      updated_at: t,
+    }),
+    auditStmt(db, { store_id: storeId, type: AuditType.DEBT_PAY, at: t, staff: who(c), amount, reason: `Trả nợ ${supplier} (${req.method === 'bank' ? 'chuyển khoản' : 'tiền két'})`, data: { kind: req.kind, id: req.id } }),
+  );
+  await db.batch(stmts as [any, ...any[]]);
+  return c.json({ ok: true, amount, expense_id: expId }, 201);
+});
+
+// "Ghi app đã trả": số tiền + mã đối soát + app trừ thêm → dòng "App trả tiền về" vào quỹ Ngân hàng.
+const AppSettleReq = z.object({
+  id: z.string().min(1).max(64),
+  source: z.string().trim().min(1).max(40),
+  amount: z.number().int().min(0).max(10_000_000_000),
+  doc: z.string().trim().max(100).optional(),
+  extra_fee: z.number().int().min(0).max(10_000_000_000).optional(),
+});
+bookRoutes.post('/books/app-settle', owner, idempotent, async (c) => {
+  const req = await body(c, AppSettleReq);
+  const { db, storeId, me } = ctx(c);
+  if (!req.amount && !req.extra_fee) throw err.bad('Nhập số tiền app đã trả');
+  const t = now();
+  const d = businessDate(t);
+  await assertBookOpen(c, d);
+  const base = { store_id: storeId, day: d, source: 'auto_saved' as const, ref_type: 'app_settle', ref_id: req.source, doc: req.doc || null, staff_id: me.staff_id, created_at: t, updated_at: t };
+  const stmts: any[] = [];
+  if (req.amount) stmts.push(db.insert(s.bookEntries).values({ ...base, id: req.id, group: 'appve', direction: 'in', fund: 'bank', amount: req.amount, description: `${req.source} trả tiền về` }));
+  if (req.extra_fee) stmts.push(db.insert(s.bookEntries).values({ ...base, id: uuidv7(t + 1), group: 'phiapp', direction: 'out', fund: 'none', amount: req.extra_fee, description: `${req.source} trừ thêm` }));
+  stmts.push(auditStmt(db, { store_id: storeId, type: AuditType.BOOK_EDIT, at: t, staff: who(c), amount: req.amount, reason: `Ghi app đã trả: ${req.source}${req.doc ? ` · ${req.doc}` : ''}`, data: { action: 'app_settle', ...req } }));
+  await db.batch(stmts as [any, ...any[]]);
+  return c.json({ ok: true }, 201);
+});
+
+// "App đã trả hết kỳ": số còn lại nhỏ (≤ 5% doanh thu app) ghi là phí app.
+const AppCloseReq = z.object({ id: z.string().min(1).max(64), source: z.string().trim().min(1).max(40) });
+bookRoutes.post('/books/app-settle-all', owner, idempotent, async (c) => {
+  const req = await body(c, AppCloseReq);
+  const { db, storeId, me } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const t = now();
+  const d = businessDate(t);
+  await assertBookOpen(c, d);
+  const app = (await appReceivables(db, st)).find((x) => x.source === req.source);
+  if (!app || app.outstanding <= 0) throw err.conflict(ErrorCode.CONFLICT, `${req.source} không còn nợ quán`);
+  if (app.outstanding * 20 > app.sales) throw err.rule(ErrorCode.VALIDATION, 'Số còn lại lớn hơn 5% doanh thu app — kiểm tra lại các lần app trả trước khi chốt');
+  await db.batch([
+    db.insert(s.bookEntries).values({
+      id: req.id, store_id: storeId, day: d, group: 'phiapp', direction: 'out', fund: 'none', amount: app.outstanding, description: `${req.source} trả hết kỳ — phần còn lại ghi phí app`,
+      source: 'auto_saved', ref_type: 'app_settle', ref_id: req.source, staff_id: me.staff_id, created_at: t, updated_at: t,
+    }),
+    auditStmt(db, { store_id: storeId, type: AuditType.BOOK_EDIT, at: t, staff: who(c), amount: app.outstanding, reason: `App đã trả hết kỳ: ${req.source}`, data: { action: 'app_settle_all', source: req.source } }),
+  ]);
+  return c.json({ ok: true, fee: app.outstanding }, 201);
+});
+
+// ================================================================ 5. Thuế + xuất sổ
+bookRoutes.get('/reports/books/tax', owner, async (c) => {
+  const { db, storeId } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const d = today();
+  const year = /^\d{4}$/.test(c.req.query('year') ?? '') ? c.req.query('year')! : d.slice(0, 4);
+  const to = year === d.slice(0, 4) ? d : `${year}-12-31`;
+  const rows = await db.all<{ m: string; total: number; app: number }>(
+    sql`SELECT substr(${sql.raw(`(CASE WHEN o.type = 'preorder' AND o.closed_at IS NOT NULL THEN date((o.closed_at + 25200000) / 1000, 'unixepoch') ELSE o.business_date END)`)}, 1, 7) AS m,
+        sum(o.total) AS total, sum(CASE WHEN o.type = 'delivery' THEN o.total ELSE 0 END) AS app
+        FROM orders o WHERE ${soldIn(storeId, `${year}-01-01`, to)} GROUP BY 1 ORDER BY 1`,
+  );
+  const rate = st.tax_vat + st.tax_pit;
+  let ytd = 0;
+  const months = rows.map((r) => {
+    const taxRev = Number(r.total) - (st.tax_ex_app ? Number(r.app) : 0);
+    const before = ytd;
+    ytd += taxRev;
+    const taxable = st.tax_mode === 'over' ? Math.max(0, ytd - st.tax_threshold) - Math.max(0, before - st.tax_threshold) : taxRev;
+    return { month: r.m, revenue: Number(r.total), app_revenue: Number(r.app), taxable, tax: Math.round((taxable * rate) / 1000) };
+  });
+  const over = ytd > st.tax_threshold;
+  return c.json({
+    settings: { vat: st.tax_vat, pit: st.tax_pit, rate, threshold: st.tax_threshold, ex_app: st.tax_ex_app, mode: st.tax_mode },
+    year,
+    ytd_revenue: ytd,
+    over_threshold: over,
+    suggested_forms: over ? ['S2b', 'S2c'] : ['S1a'],
+    months,
+    total_tax: months.reduce((a, m) => a + m.tax, 0),
+  });
+});
+
+const csvCell = (v: unknown) => {
+  const t = v == null ? '' : String(v);
+  return /[",\n\r;]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+};
+const csv = (rows: unknown[][]) => `﻿${rows.map((r) => r.map(csvCell).join(',')).join('\r\n')}\r\n`;
+const vnDate = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`;
+const REVENUE_GROUPS = new Set(['ban']);
+const COST_GROUPS = new Set(['phiapp', 'nguyenlieu', 'vanhanh', 'luong', 'matbang', 'diennuoc', 'khac']);
+
+// Xuất CSV có BOM (mở Excel không lỗi tiếng Việt). form = S1a | S2b | S2c | ledger | pl.
+bookRoutes.get('/reports/books/export', owner, async (c) => {
+  const { db, storeId } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const p = periodOf(c);
+  const form = c.req.query('form') ?? 'S1a';
+  const head = (title: string) => [[title], [`Hộ kinh doanh: ${st.name}`], [`Kỳ: ${vnDate(p.from)} – ${vnDate(p.to)}`], []];
+  let rows: unknown[][];
+  const dailyRevenue = async () =>
+    db.all<{ day: string; total: number; app: number; n: number }>(
+      sql`SELECT ${sql.raw(`(CASE WHEN o.type = 'preorder' AND o.closed_at IS NOT NULL THEN date((o.closed_at + 25200000) / 1000, 'unixepoch') ELSE o.business_date END)`)} AS day,
+          sum(o.total) AS total, sum(CASE WHEN o.type = 'delivery' THEN o.total ELSE 0 END) AS app, count(*) AS n
+          FROM orders o WHERE ${soldIn(storeId, p.from, p.to)} GROUP BY 1 ORDER BY 1`,
+    );
+  if (form === 'S1a' || form === 'S2b') {
+    const days = await dailyRevenue();
+    const total = days.reduce((a, d) => a + Number(d.total), 0);
+    if (form === 'S1a') {
+      rows = [...head('SỔ DOANH THU BÁN HÀNG HÓA, DỊCH VỤ (Mẫu S1a-HKD)'), ['Ngày tháng', 'Giao dịch', 'Số tiền (đồng)']];
+      for (const d of days) rows.push([vnDate(d.day), `Doanh thu bán hàng ngày ${vnDate(d.day)} (${d.n} đơn)`, Number(d.total)]);
+      rows.push(['', 'Tổng cộng', total]);
+    } else {
+      const rate = st.tax_vat + st.tax_pit;
+      rows = [...head('SỔ DOANH THU BÁN HÀNG HÓA, DỊCH VỤ (Mẫu S2b-HKD)'), ['Số hiệu chứng từ', 'Ngày tháng chứng từ', 'Diễn giải', 'Doanh thu (đồng)']];
+      for (const d of days) rows.push([`BH-${d.day.replace(/-/g, '')}`, vnDate(d.day), `Doanh thu bán hàng ăn uống (${d.n} đơn)`, Number(d.total)]);
+      rows.push(['', '', 'Tổng cộng', total]);
+      rows.push(['', '', `Thuế GTGT ${st.tax_vat / 10}%`, Math.round((total * st.tax_vat) / 1000)]);
+      rows.push(['', '', `Thuế TNCN ${st.tax_pit / 10}%`, Math.round((total * st.tax_pit) / 1000)]);
+      rows.push(['', '', `Tổng thuế ước tính ${rate / 10}%`, Math.round((total * rate) / 1000)]);
+    }
+  } else if (form === 'S2c') {
+    const [days, lines] = await Promise.all([dailyRevenue(), listLines(db, st, p.from, p.to)]);
+    rows = [...head('SỔ CHI TIẾT DOANH THU, CHI PHÍ (Mẫu S2c-HKD)'), ['Số hiệu chứng từ', 'Ngày tháng', 'Diễn giải', 'Doanh thu (đồng)', 'Chi phí (đồng)', 'Loại chi phí']];
+    const items: Array<{ day: string; row: unknown[] }> = days.map((d) => ({ day: d.day, row: [`BH-${d.day.replace(/-/g, '')}`, vnDate(d.day), `Doanh thu bán hàng (${d.n} đơn)`, Number(d.total), '', ''] }));
+    for (const l of lines.filter((x) => !x.deleted && COST_GROUPS.has(x.grp))) {
+      const v = l.dir === 'out' ? l.amount : -l.amount;
+      items.push({ day: l.day, row: [l.doc ?? '', vnDate(l.day), l.descr, '', v, GROUP_LABEL[l.grp] ?? l.grp] });
+    }
+    items.sort((a, b) => a.day.localeCompare(b.day));
+    rows.push(...items.map((x) => x.row));
+    const rev = days.reduce((a, d) => a + Number(d.total), 0);
+    const cost = lines.filter((x) => !x.deleted && COST_GROUPS.has(x.grp)).reduce((a, l) => a + (l.dir === 'out' ? l.amount : -l.amount), 0);
+    rows.push(['', '', 'Tổng cộng', rev, cost, '']);
+  } else if (form === 'ledger') {
+    const [lines, names] = await Promise.all([listLines(db, st, p.from, p.to), staffNames(c)]);
+    rows = [...head('SỔ THU CHI CHI TIẾT'), ['Ngày', 'Nhóm', 'Diễn giải', 'Chứng từ', 'Quỹ', 'Thu', 'Chi', 'Người ghi', 'Nguồn', 'Trạng thái']];
+    for (const l of [...lines].reverse()) {
+      rows.push([
+        vnDate(l.day),
+        GROUP_LABEL[l.grp] ?? l.grp,
+        l.descr,
+        l.doc ?? '',
+        FUND_LABEL[l.fund] ?? l.fund,
+        l.dir === 'in' ? l.amount : '',
+        l.dir === 'out' ? l.amount : '',
+        l.staff_id ? names.get(l.staff_id) ?? '' : '',
+        { auto: 'Máy ghi', auto_saved: 'Máy ghi', manual: 'Nhập tay', adj: 'Điều chỉnh', transfer: 'Chuyển quỹ' }[l.src] ?? l.src,
+        l.deleted ? 'Đã hủy' : l.edited ? 'Đã sửa' : '',
+      ]);
+    }
+  } else if (form === 'pl') {
+    const pp = previousPeriod(p);
+    const [cur, prev] = await Promise.all([computePL(db, st, p.from, p.to), computePL(db, st, pp.from, pp.to)]);
+    rows = [...head('KẾT QUẢ KINH DOANH'), ['Chỉ tiêu', 'Kỳ này', 'Kỳ trước', '% thay đổi']];
+    for (const r of plRows(cur, prev)) rows.push([r.label, r.value, r.prev, r.pct == null ? '' : `${(r.pct / 10).toFixed(1)}%`]);
+  } else {
+    throw err.bad('Mẫu không hợp lệ (S1a, S2b, S2c, ledger, pl)');
+  }
+  const name = `${form}_${p.from}_${p.to}.csv`;
+  return new Response(csv(rows), {
+    headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store' },
+  });
+});
+
+// ================================================================ 6. Tài sản & khấu hao
+bookRoutes.get('/reports/books/assets', owner, async (c) => {
+  const { db, storeId } = ctx(c);
+  const rows = await db.select().from(s.assets).where(eq(s.assets.store_id, storeId)).orderBy(s.assets.bought_on).all();
+  const m = today().slice(0, 7);
+  const items = rows.map((a) => {
+    const start = a.bought_on.slice(0, 7);
+    const used = (Number(m.slice(0, 4)) - Number(start.slice(0, 4))) * 12 + (Number(m.slice(5, 7)) - Number(start.slice(5, 7))) + 1;
+    const monthly = Math.round(a.price / a.months);
+    const done = used > a.months;
+    return {
+      id: a.id,
+      name: a.name,
+      price: a.price,
+      months: a.months,
+      bought_on: a.bought_on,
+      paid_with: a.paid_with,
+      active: a.active,
+      monthly,
+      months_used: Math.max(0, Math.min(used, a.months)),
+      remaining_value: Math.max(0, a.price - monthly * Math.max(0, Math.min(used, a.months))),
+      status: !a.active ? 'inactive' : used <= 0 ? 'not_started' : done ? 'done' : 'depreciating',
+    };
+  });
+  return c.json({ items, monthly_total: items.filter((x) => x.status === 'depreciating').reduce((a, x) => a + x.monthly, 0) });
+});
+
+const AssetReq = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().trim().min(1).max(100),
+  price: z.number().int().min(1).max(10_000_000_000),
+  months: z.number().int().min(1).max(120),
+  bought_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  paid_with: z.enum(['bank', 'cash', 'existing']),
+});
+bookRoutes.post('/books/assets', owner, idempotent, async (c) => {
+  const req = await body(c, AssetReq);
+  const { db, storeId, me } = ctx(c);
+  if (req.bought_on > today()) throw err.rule(ErrorCode.VALIDATION, 'Ngày mua không được ở tương lai');
+  const t = now();
+  const stmts: any[] = [
+    db.insert(s.assets).values({ id: req.id, store_id: storeId, name: req.name, price: req.price, months: req.months, bought_on: req.bought_on, paid_with: req.paid_with, active: true, created_at: t, updated_at: t }),
+    auditStmt(db, { store_id: storeId, type: AuditType.BOOK_EDIT, at: t, staff: who(c), amount: req.price, reason: `Thêm tài sản: ${req.name}`, data: { action: 'asset', ...req } }),
+  ];
+  // Trả bằng NH / tiền mặt → máy ghi dòng "Mua tài sản" vào Sổ chi. "Đã có từ trước": chỉ khấu hao.
+  if (req.paid_with !== 'existing') {
+    await assertBookOpen(c, req.bought_on);
+    stmts.push(
+      db.insert(s.bookEntries).values({
+        id: uuidv7(t), store_id: storeId, day: req.bought_on, group: 'taisan', direction: 'out', fund: req.paid_with, amount: req.price, description: `Mua tài sản: ${req.name}`,
+        source: 'auto_saved', ref_type: 'asset', ref_id: req.id, staff_id: me.staff_id, created_at: t, updated_at: t,
+      }),
+    );
+  }
+  await db.batch(stmts as [any, ...any[]]);
+  return c.json({ ok: true, id: req.id }, 201);
+});
+
+bookRoutes.post('/books/assets/:id/deactivate', owner, async (c) => {
+  const { reason } = await body(c, ReasonReq);
+  const { db, storeId } = ctx(c);
+  const a = await db.select().from(s.assets).where(and(eq(s.assets.id, c.req.param('id')), eq(s.assets.store_id, storeId))).get();
+  if (!a) throw err.notFound('Không tìm thấy tài sản');
+  const t = now();
+  await db.batch([
+    db.update(s.assets).set({ active: false, updated_at: t }).where(eq(s.assets.id, a.id)),
+    auditStmt(db, { store_id: storeId, type: AuditType.BOOK_EDIT, at: t, staff: who(c), amount: a.price, reason, data: { action: 'asset_off', id: a.id, name: a.name } }),
+  ]);
+  return c.json({ ok: true });
+});
+
+// ================================================================ ⚙ Số dư đầu (xem) + chi phí cố định
+bookRoutes.get('/reports/books/opening', owner, async (c) => {
+  const st = await loadStore(c.get('db'), c.get('device').store_id);
+  return c.json({ opening_cash: st.opening_cash, opening_bank: st.opening_bank, books_start: st.books_start, fixed_cost: st.fixed, app_fee: st.app_fee });
+});
+
+// ================================================================ 7. Khóa sổ: Chốt ngày + khóa tháng
+async function dayChecklist(c: Context<AppEnv>, day: string) {
+  const { db, storeId } = ctx(c);
+  const [openShift, counted, rawMeats, rawCounted, openTables, pending, notReceived] = await Promise.all([
+    db.all<{ n: number }>(sql`SELECT count(*) AS n FROM shifts WHERE store_id = ${storeId} AND closed_at IS NULL AND business_date <= ${day}`),
+    db.all<{ n: number }>(sql`SELECT count(*) AS n FROM stock_counts WHERE store_id = ${storeId} AND business_date = ${day}`),
+    db.all<{ n: number }>(sql`SELECT count(*) AS n FROM raw_meats WHERE store_id = ${storeId}`),
+    db.all<{ n: number }>(sql`SELECT count(*) AS n FROM raw_counts WHERE store_id = ${storeId} AND business_date = ${day}`),
+    db.all<{ n: number }>(sql`SELECT count(*) AS n FROM orders WHERE store_id = ${storeId} AND type = 'table' AND status = 'new'`),
+    db.all<{ n: number }>(sql`SELECT count(*) AS n FROM approval_requests WHERE store_id = ${storeId} AND status = 'pending'`),
+    db.all<{ n: number }>(sql`SELECT count(*) AS n FROM shifts WHERE store_id = ${storeId} AND business_date = ${day} AND closed_at IS NOT NULL AND received = 0 AND coalesce(hand_over, 0) > 0`),
+  ]);
+  const n = (r: Array<{ n: number }>) => Number(r[0]?.n ?? 0);
+  const hasRaw = n(rawMeats) > 0;
+  // shift-cashier.md "Chốt ngày" — điều kiện (COD đã bỏ: mở rộng sau).
+  const items = [
+    { key: 'shift', label: 'Đã chốt ca cuối cùng', ok: n(openShift) === 0, detail: n(openShift) ? `Còn ${n(openShift)} ca chưa chốt` : null },
+    { key: 'stock', label: 'Đã chốt kho (cân thực tế)', ok: n(counted) > 0, detail: n(counted) ? null : 'Chưa chốt kho ngày này' },
+    { key: 'raw', label: 'Đã đếm thịt sống trong tủ', ok: !hasRaw || n(rawCounted) > 0, detail: !hasRaw ? 'Quán chưa khai báo thịt sống' : n(rawCounted) ? null : 'Chưa đếm tủ' },
+    { key: 'tables', label: 'Không còn bàn mở', ok: n(openTables) === 0, detail: n(openTables) ? `Còn ${n(openTables)} bàn chưa thanh toán` : null },
+    { key: 'approvals', label: 'Đã duyệt hết yêu cầu chờ', ok: n(pending) === 0, detail: n(pending) ? `Còn ${n(pending)} yêu cầu chờ duyệt` : null },
+  ];
+  // procedures/manager.md: NV nộp hết tiền / Chủ nhận tiền "(hoặc chờ chủ xác nhận)" → chỉ nhắc, không chặn.
+  const warnings = n(notReceived) ? [`${n(notReceived)} ca đã nộp tiền, chờ Chủ bấm "Đã nhận"`] : [];
+  return { items, warnings, ready: items.every((i) => i.ok) };
+}
+
+const canCloseDay = (c: Context<AppEnv>) => c.get('session').base === 'owner' || (c.get('session').base === 'manager' && permLevel(c, 'cash.close') === 'yes');
+
+bookRoutes.get('/reports/books/day-close', async (c) => {
+  if (!canCloseDay(c)) throw err.forbidden(ErrorCode.FORBIDDEN, 'Chỉ Quản lý / Chủ chốt ngày');
+  const st = await loadStore(c.get('db'), c.get('device').store_id);
+  const day = isDay(c.req.query('date')) ? c.req.query('date')! : today();
+  const locked = st.locked_until != null && day <= st.locked_until;
+  return c.json({ day, locked, locked_until: st.locked_until, ...(await dayChecklist(c, day)) });
+});
+
+bookRoutes.get('/reports/books/locks', owner, async (c) => {
+  const { db, storeId } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const rows = await db.select().from(s.bookLocks).where(eq(s.bookLocks.store_id, storeId)).orderBy(sql`${s.bookLocks.locked_at} desc`).limit(60).all();
+  const names = await staffNames(c);
+  const d = today();
+  const rev = await db.all<{ total: number }>(
+    sql`SELECT coalesce(sum(o.total), 0) AS total FROM orders o WHERE ${soldIn(storeId, `${d.slice(0, 4)}-01-01`, d)}`,
+  );
+  const ytd = Number(rev[0]?.total ?? 0);
+  return c.json({
+    locked_until: st.locked_until,
+    locks: rows.map((r) => ({
+      id: r.id, kind: r.kind, period: r.period, snapshot: JSON.parse(r.snapshot), locked_by: names.get(r.locked_by) ?? r.locked_by, locked_at: iso(r.locked_at),
+      unlocked_by: r.unlocked_by ? names.get(r.unlocked_by) ?? r.unlocked_by : null, unlocked_at: r.unlocked_at ? iso(r.unlocked_at) : null, unlock_reason: r.unlock_reason,
+    })),
+    export: { ytd_revenue: ytd, threshold: st.tax_threshold, suggested_forms: ytd > st.tax_threshold ? ['S2b', 'S2c'] : ['S1a'] },
+  });
+});
+
+async function snapshot(c: Context<AppEnv>, st: StoreBooks, from: string, to: string) {
+  const { db, storeId } = ctx(c);
+  const [pl, shrink, prods] = await Promise.all([
+    computePL(db, st, from, to),
+    db.all<{ g: number }>(sql`SELECT coalesce(sum(variance), 0) AS g FROM stock_counts WHERE store_id = ${storeId} AND business_date BETWEEN ${from} AND ${to}`),
+    db.select({ id: s.finishedProducts.id, name: s.finishedProducts.name, qty: s.finishedProducts.qty }).from(s.finishedProducts).where(eq(s.finishedProducts.store_id, storeId)).all(),
+  ]);
+  return {
+    revenue: pl.revenue,
+    orders: pl.orders,
+    gross: pl.gross,
+    profit_before_tax: pl.profit_before_tax,
+    profit_after_tax: pl.profit_after_tax,
+    shrink_g: Number(shrink[0]?.g ?? 0),
+    stock_end: prods.map((p) => ({ id: p.id, name: p.name, qty: p.qty })),
+  };
+}
+
+const LockReq = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('day'), day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }),
+  z.object({ kind: z.literal('month'), month: z.string().regex(/^\d{4}-\d{2}$/) }),
+]);
+// EP-54
+bookRoutes.post('/books/lock', idempotent, async (c) => {
+  const req = await body(c, LockReq);
+  const { db, storeId, me } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const t = now();
+  const d = businessDate(t);
+  if (req.kind === 'day') {
+    if (!canCloseDay(c)) throw err.forbidden(ErrorCode.FORBIDDEN, 'Chỉ Quản lý / Chủ chốt ngày');
+    if (req.day > d) throw err.rule(ErrorCode.VALIDATION, 'Không chốt ngày tương lai');
+    if (st.locked_until && req.day <= st.locked_until) throw err.conflict(ErrorCode.CONFLICT, `Ngày ${req.day} đã chốt`);
+    const cl = await dayChecklist(c, req.day);
+    if (!cl.ready) throw err.conflict('DAY_CLOSE_BLOCKED', `Chưa chốt ngày được: ${cl.items.filter((i) => !i.ok).map((i) => i.detail ?? i.label).join('; ')}`, { items: cl.items });
+    const snap = await snapshot(c, st, req.day, req.day);
+    await db.batch([
+      db.update(s.stores).set({ locked_until: req.day, updated_at: t }).where(eq(s.stores.id, storeId)),
+      db.insert(s.bookLocks).values({ id: uuidv7(t), store_id: storeId, kind: 'day', period: req.day, snapshot: JSON.stringify(snap), locked_by: me.staff_id, locked_at: t, created_at: t, updated_at: t }),
+      auditStmt(db, { store_id: storeId, type: AuditType.BOOK_LOCK, at: t, staff: who(c), amount: snap.revenue, reason: `Chốt ngày ${req.day}`, data: { kind: 'day', period: req.day, snapshot: snap } }),
+    ]);
+    return c.json({ ok: true, kind: 'day', period: req.day, snapshot: snap });
+  }
+  if (me.base !== 'owner') throw err.forbidden(ErrorCode.FORBIDDEN, 'Chỉ Chủ khóa sổ tháng');
+  if (!isMonth(req.month) || req.month >= d.slice(0, 7)) throw err.rule(ErrorCode.VALIDATION, 'Chỉ khóa tháng đã kết thúc');
+  const active = await db.select({ id: s.bookLocks.id }).from(s.bookLocks).where(and(eq(s.bookLocks.store_id, storeId), eq(s.bookLocks.kind, 'month'), eq(s.bookLocks.period, req.month), isNull(s.bookLocks.unlocked_at))).get();
+  if (active) throw err.conflict(ErrorCode.CONFLICT, `Tháng ${req.month} đã khóa`);
+  const snap = await snapshot(c, st, monthStart(req.month), monthEnd(req.month));
+  await db.batch([
+    db.insert(s.bookLocks).values({ id: uuidv7(t), store_id: storeId, kind: 'month', period: req.month, snapshot: JSON.stringify(snap), locked_by: me.staff_id, locked_at: t, created_at: t, updated_at: t }),
+    auditStmt(db, { store_id: storeId, type: AuditType.BOOK_LOCK, at: t, staff: who(c), amount: snap.profit_after_tax, reason: `Khóa sổ tháng ${req.month}`, data: { kind: 'month', period: req.month, snapshot: snap } }),
+  ]);
+  return c.json({ ok: true, kind: 'month', period: req.month, snapshot: snap });
+});
+
+// Mở khóa tháng: bắt buộc ghi lý do, ghi nhật ký.
+const UnlockReq = z.object({ month: z.string().regex(/^\d{4}-\d{2}$/), reason: z.string().trim().min(1).max(200) });
+bookRoutes.post('/books/unlock', owner, idempotent, async (c) => {
+  const req = await body(c, UnlockReq);
+  const { db, storeId, me } = ctx(c);
+  const lock = await db.select().from(s.bookLocks).where(and(eq(s.bookLocks.store_id, storeId), eq(s.bookLocks.kind, 'month'), eq(s.bookLocks.period, req.month), isNull(s.bookLocks.unlocked_at))).get();
+  if (!lock) throw err.conflict(ErrorCode.CONFLICT, `Tháng ${req.month} chưa khóa`);
+  const t = now();
+  await db.batch([
+    db.update(s.bookLocks).set({ unlocked_by: me.staff_id, unlocked_at: t, unlock_reason: req.reason, updated_at: t }).where(eq(s.bookLocks.id, lock.id)),
+    auditStmt(db, { store_id: storeId, type: AuditType.BOOK_UNLOCK, at: t, staff: who(c), reason: req.reason, data: { kind: 'month', period: req.month } }),
+  ]);
+  return c.json({ ok: true });
+});

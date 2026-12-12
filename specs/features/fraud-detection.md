@@ -108,18 +108,18 @@ Máy tự quét dữ liệu và tạo "phát hiện" (finding) + "lưu ý" (noti
 - **Phòng:** Chụp ảnh hóa đơn mua. Chủ kiểm tra giá định kỳ
 
 #### 11. Khai khống số lượng NL
-- **Phát hiện:** Kiểm kê tuần: Tồn ≠ Mua − Dùng (theo định mức)
-- **Phòng:** Kiểm kê vật lý hàng tuần. Định mức rõ ràng
+- **Phát hiện:** Kiểm kê tuần: chênh lệch kiểm kê lớn bất thường (so theo định mức: mở rộng sau)
+- **Phòng:** Kiểm kê vật lý hàng tuần
 
 #### 12. Lấy NL về nhà
-- **Phát hiện:** NL hết nhanh hơn định mức
+- **Phát hiện:** Tiêu hao giữa 2 lần kiểm kê tăng bất thường so với doanh số (so định mức: mở rộng sau)
 - **Phòng:** Kiểm kê tuần. So sánh tiêu hao vs doanh số
 
 ### D. Gian lận thanh toán điện tử
 
 #### 13. Giả QR đã thanh toán
 - **Phát hiện:** Đối soát QR với bank statement
-- **Phòng:** Chờ webhook SePay/PayOS xác nhận tự động
+- **Phòng:** NV bấm "Đã nhận đủ" (không nhận ảnh chụp). Webhook SePay đối soát tự động: QR đã xác nhận mà 30 phút chưa có tiền khớp → báo Quản lý ([backend/07](../backend/07-payment-webhook.md) PAY-03b)
 
 #### 14. Chuyển vào TK cá nhân
 - **Phát hiện:** Doanh thu QR thấp bất thường

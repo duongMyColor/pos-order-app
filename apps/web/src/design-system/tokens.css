@@ -1,0 +1,48 @@
+/* CLR-01, TYP-01, LAY-02, LAY-03 — tên token giữ đúng prototype. Đổi theme bằng <html data-theme>. */
+:root,
+[data-theme='light'] {
+  --bg: #f3f6f2;
+  --surface: #ffffff;
+  --surface-2: #e9efe8;
+  --line: #d5ddd4;
+  --fg: #16201a;
+  --muted: #5a6a5f;
+  --accent: #1d7349;
+  --accent-fg: #ffffff;
+  --accent-soft: #dceee3;
+  --warn: #9a6212;
+  --warn-soft: #fbeed6;
+  --danger: #b83b26;
+  --danger-soft: #f8dfd9;
+  --info: #24609e;
+  --info-soft: #dde9f6;
+  --paper: #ffffff;
+  --paper-fg: #1b1b1b;
+  --paper-muted: #6b6b6b;
+  --overlay: rgba(10, 18, 13, 0.5);
+  --shadow: 0 1px 2px rgba(20, 40, 28, 0.06), 0 4px 14px rgba(20, 40, 28, 0.06);
+  --f-body: 'Be Vietnam Pro', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --f-display: 'Lexend', 'Be Vietnam Pro', system-ui, sans-serif;
+  --f-mono: ui-monospace, 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  color-scheme: light;
+}
+
+[data-theme='dark'] {
+  --bg: #0e1410;
+  --surface: #161e19;
+  --surface-2: #1e2822;
+  --line: #2b372f;
+  --fg: #e5ece6;
+  --muted: #93a398;
+  --accent: #43bc7e;
+  --accent-fg: #06140c;
+  --accent-soft: #17352a;
+  --warn: #e6a84e;
+  --warn-soft: #3a2c13;
+  --danger: #ef7d66;
+  --danger-soft: #3e1f19;
+  --info: #73aae6;
+  --info-soft: #172b42;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  color-scheme: dark;
+}

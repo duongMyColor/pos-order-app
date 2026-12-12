@@ -27,15 +27,14 @@ POS là màn hình chính NV order dùng suốt ca. Gộp 4 loại đơn vào 1 
 - Thông tin: tên khách, SĐT, ngày giờ lấy, tiền cọc
 - Cọc: tiền mặt (vào két) hoặc QR
 - Danh sách "Đơn hẹn hôm nay" sắp theo giờ lấy
-- Nhắc trước 1 tiếng
+- Nhắc 30 phút trước giờ hẹn; quá giờ 15 phút chưa lấy → nhắc gọi khách ([preorder.md](preorder.md))
 - Hủy đơn hẹn: cần PIN quản lý, hoàn cọc (ưu tiên chuyển khoản)
 
 ### 4. Giao hàng (delivery) — ~5%
 - Thông tin: tên khách, SĐT, địa chỉ, nguồn đơn
-- Nguồn: Tại quầy, Điện thoại, GrabFood, ShopeeFood
+- Nguồn: GrabFood, ShopeeFood (giao tự ship qua điện thoại + COD: mở rộng sau, xem [delivery.md](delivery.md))
 - Mã đơn trên app: bắt buộc nếu Grab/Shopee
 - Phí app: ~25% tự trừ khi tính lãi
-- COD: người giao thu, chưa cộng két, phải nộp khi về
 - App: tiền về tài khoản quán, không thu tài xế
 
 ## Giỏ hàng
@@ -75,7 +74,7 @@ POS là màn hình chính NV order dùng suốt ca. Gộp 4 loại đơn vào 1 
 2. **Đơn hẹn (n)** — danh sách đặt trước chưa lấy
 3. **Bàn đang mở (n)** — bàn chưa thanh toán
 4. **Bếp (n)** — danh sách phiếu chặt/nấu
-5. **Hóa đơn đã thu** — lịch sử đơn, nút "Xin hủy", "Người giao đã nộp"
+5. **Hóa đơn đã thu** — lịch sử đơn, nút "Xin hủy"
 
 ## Bếp (Kitchen sidebar)
 - Danh sách phiếu: Chờ làm → Đang làm → Xong → Đã giao
@@ -91,7 +90,6 @@ POS là màn hình chính NV order dùng suốt ca. Gộp 4 loại đơn vào 1 
   - **Hàng**: "Cộng lại kho" (back) hoặc "Ghi hàng bỏ" (waste)
   - **Tiền**: Trả tiền mặt (cash) / Chuyển khoản (ck) / Mix / Trả qua app / Không hoàn
   - **Hàng bỏ + Trả tiền mặt → cần Chủ duyệt** (rủi ro gian lận)
-- Nút "Người giao đã nộp" cho đơn COD
 
 ## Số thứ tự
 - Tự tăng trong ngày

@@ -1,6 +1,6 @@
 # 10 · Database trên cloud (Cloudflare D1)
 
-> Status: **Approved** | Version: 0.2 | Cập nhật: 12/12/2026 | Mục lục: [README](README.md)
+> Status: **Approved** | Version: 0.3 | Cập nhật: 12/12/2026 | Mục lục: [README](README.md)
 > Bảng nghiệp vụ: [data-model/entities.md](../data-model/entities.md). File này chỉ quy định **cách lưu** trên D1, nguồn sự thật của hệ thống.
 > Database trên từng thiết bị (IndexedDB): xem [09-database-local.md](09-database-local.md).
 
@@ -35,7 +35,11 @@ BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
 
 Áp dụng tương tự cho `payments`, `stock_logs`, `point_logs`: chỉ thêm dòng, sửa sai bằng dòng điều chỉnh ([features/audit-log.md](../features/audit-log.md)).
 
-**DB-06 — Bảng kỹ thuật thêm** (ngoài entities.md): `devices`, `sessions`, `pairing_codes`, `idempotency_keys`, `print_jobs`, `payment_exceptions`, `daily_summaries` (số liệu tổng hợp sẵn mỗi đêm cho báo cáo nhanh).
+Ngoại lệ duy nhất (trigger chỉ cho sửa đúng các cột này, mọi cột khác vẫn bị chặn):
+- `stock_logs`: cột hủy phiếu (`void`, `void_reason`, người hủy, thời điểm hủy), **chỉ 1 lần**, để phiếu đã hủy vẫn hiện gạch ngang kèm người hủy và lý do ([inventory.md](../features/inventory.md) "Sửa / Hủy phiếu kho"). Số lượng, mặt hàng không sửa được, nên "số cũ vẫn lưu".
+- `payments`: `bank_ref` và `qr_unmatched`, để khớp tiền QR với giao dịch ngân hàng sau khi đã ghi thanh toán ([07](07-payment-webhook.md), PAY-04).
+
+**DB-06 — Bảng kỹ thuật thêm** (ngoài entities.md): `devices`, `sessions`, `pairing_codes`, `idempotency_keys`, `print_jobs`, `bank_transactions`, `daily_summaries` (số liệu tổng hợp sẵn mỗi đêm cho báo cáo nhanh).
 
 **DB-07 — Migration:**
 - Sửa `apps/worker/src/db/schema.ts` → `npm run db:generate` → file SQL mới `NNNN_<tên>.sql` trong `migrations/` (đánh số như dự án mẫu).
@@ -64,3 +68,4 @@ BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
 |---------|------|----------|
 | 0.1 | 12/12/2026 | Bản nháp đầu |
 | 0.2 | 12/12/2026 | Chủ dự án duyệt BE1–BE6; tách database thành trên máy (09) và D1 (10) |
+| 0.3 | 12/12/2026 | Chủ dự án duyệt: DB-05 ghi rõ ngoại lệ cột được sửa của `stock_logs` (hủy phiếu, 1 lần) và `payments` (`bank_ref`, `qr_unmatched`) |

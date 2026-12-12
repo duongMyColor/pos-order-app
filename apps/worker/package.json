@@ -1,0 +1,37 @@
+{
+  "name": "@pos/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "cf:typegen": "wrangler types",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate:local": "wrangler d1 migrations apply pos-db --local",
+    "db:migrate:remote": "dotenv -e ../../.env -- wrangler d1 migrations apply pos-db --remote",
+    "db:seed:local": "wrangler d1 execute pos-db --local --file=seed/seed.sql",
+    "db:reset:local": "tsx scripts/reset-local.ts",
+    "cf:deploy": "dotenv -e ../../.env -- wrangler deploy",
+    "cf:deploy:staging": "dotenv -e ../../.env -- wrangler deploy --env staging",
+    "db:gen-seed": "tsx scripts/gen-seed.ts",
+    "pair:code": "tsx scripts/pairing-code.ts"
+  },
+  "dependencies": {
+    "@hono/zod-validator": "^0.5.0",
+    "@pos/shared": "*",
+    "drizzle-orm": "^0.44.0",
+    "hono": "^4.7.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250601.0",
+    "dotenv-cli": "^8.0.0",
+    "drizzle-kit": "^0.31.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.0",
+    "wrangler": "^4.20.0",
+    "tsx": "^4.19.0"
+  }
+}

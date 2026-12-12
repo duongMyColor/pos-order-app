@@ -1,0 +1,1 @@
+{ "name": "Quán Quay · Quản lý", "short_name": "Quản lý", "start_url": "/manage/", "scope": "/manage/", "display": "standalone", "orientation": "any", "background_color": "#F3F6F2", "theme_color": "#1D7349", "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }] }

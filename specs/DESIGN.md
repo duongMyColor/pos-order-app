@@ -34,7 +34,7 @@ Thay vì 5 kênh riêng (Tại quầy / Ăn tại chỗ / Tại bàn / Đặt tr
 | **Bán nhanh (mang đi + ăn tại chỗ)** | ~85% | Trả trước | Mang đi: lấy luôn. Ăn tại chỗ: tự đến quầy nhận khi gọi số |
 | **Mở bàn (trả sau)** | ~5% | Trả sau khi khách thanh toán | NV gọi số / mang ra (lúc vắng) |
 | **Đặt trước** | ~5% | Đặt cọc / trả trước / trả khi lấy | Khách đến lấy theo giờ hẹn |
-| **Giao hàng** | ~5% | Trả trước / COD | Đóng gói, giao shipper |
+| **Giao hàng** | ~5% | App trả (Grab/Shopee); COD: mở rộng sau | Đóng gói, giao shipper |
 
 ## 2\. Thiết bị & ứng dụng
 
@@ -102,12 +102,12 @@ Chỉ mở bàn khi khách ngồi uống bia gọi thêm nhiều lần hoặc nh
 2. NV tạo **đơn đặt trước** trên POS: chọn món, số lượng, **ngày giờ lấy**, tên + SĐT khách.
 3. Thanh toán: đặt cọc / trả trước / trả khi lấy (tùy NV quyết định).
 4. Đơn đặt trước hiện trong **danh sách "Đơn hẹn hôm nay"** trên POS, sắp theo giờ lấy.
-5. Trước giờ lấy 1 tiếng: hệ thống nhắc chuẩn bị (nếu số lượng lớn cần quay thêm lò).
+5. Trước giờ lấy 30 phút: hệ thống nhắc chuẩn bị; quá giờ 15 phút chưa lấy: nhắc gọi khách ([preorder.md](features/preorder.md)).
 6. Khách đến → NV tìm đơn → thanh toán phần còn lại (nếu có) → đưa hàng → hoàn tất.
 
 ### 3.4 Giao hàng (~5% đơn)
 
-- Thông tin: tên khách, số điện thoại, địa chỉ, nguồn đơn (Điện thoại / GrabFood / ShopeeFood).
+- Thông tin: tên khách, số điện thoại, địa chỉ, nguồn đơn (GrabFood / ShopeeFood). Giao tự ship qua điện thoại + COD: mở rộng sau.
 - Đơn Grab/Shopee **nhập tay**. Có thể đặt **giá riêng theo nguồn**.
 - **Giờ cao điểm: để đơn Grab/Shopee lại, nhập khi vãn.** Ưu tiên khách đứng trước mặt.
 
@@ -150,7 +150,7 @@ Quy tắc: **Không ai rời quầy, không làm gì ngoài bán.**
 - **Tích điểm tích hợp**: nhập SĐT → hiện tên + điểm + gợi ý giảm giá → áp trước khi thu tiền.
 - **Hiện tồn kho thành phẩm** ngay trên lưới món (ví dụ: "Vịt quay: còn 4 con").
 - **Chọn bàn bằng sơ đồ** có màu trạng thái (khi Mở bàn).
-- **Danh sách "Đơn hẹn hôm nay"**: đơn đặt trước sắp theo giờ lấy, có nhắc trước 1 tiếng.
+- **Danh sách "Đơn hẹn hôm nay"**: đơn đặt trước sắp theo giờ lấy, có nhắc trước 30 phút.
 - **Khung thông báo "Chặt xong"** + âm báo.
 - Xem trước màn hình khách thu nhỏ ở góc.
 
@@ -469,7 +469,7 @@ Triển khai đầy đủ trong **1 bản duy nhất**, không chia giai đoạn
 
 ### Mở rộng sau
 
-Khách quét QR tự gọi món, **màn hình bếp KDS tablet** (specs tại [KDS.md](KDS.md)), định lượng kho (trừ theo công thức), gộp/tách bill, tích hợp API Grab/Shopee, hóa đơn điện tử, Zalo OA API tự động (gói Tăng trưởng), nhắn Zalo nhắc đơn đặt trước, cân điện tử kết nối POS (tự đọc khối lượng thực tế, giảm hao hụt).
+Khách quét QR tự gọi món, **màn hình bếp KDS tablet** (specs tại [KDS.md](KDS.md)), định lượng kho (trừ nguyên liệu theo công thức — bảng RECIPE ở [ingredients.md](features/ingredients.md)), gộp/tách bill, tích hợp API Grab/Shopee, hóa đơn điện tử, Zalo OA API tự động (gói Tăng trưởng), nhắn Zalo nhắc đơn đặt trước, giao tự ship + COD (người giao thu hộ), cân điện tử kết nối POS (tự đọc khối lượng thực tế, giảm hao hụt).
 
 ## 8\. Câu hỏi còn mở
 

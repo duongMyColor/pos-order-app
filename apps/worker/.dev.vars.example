@@ -1,0 +1,4 @@
+# Sao chép thành .dev.vars khi chạy cục bộ (không commit .dev.vars). Giá trị dưới đây CHỈ dùng cho dev.
+APP_ENV=development
+PIN_PEPPER=dev-pepper-local-only
+SEPAY_API_KEY=dev-sepay-key

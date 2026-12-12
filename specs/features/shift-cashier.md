@@ -72,7 +72,7 @@ Quản lý thấy đầy đủ:
 
 **Chưa chốt ca được nếu:**
 - Còn bàn chưa thanh toán
-- Còn đơn giao (COD) chưa nộp tiền
+- Còn phiếu chi chờ duyệt ([expense.md](expense.md))
 
 ## Biên bản các ca
 
@@ -125,7 +125,6 @@ Ngay sau chốt ca:
 - ✅ Đã chốt kho (cân thực tế)
 - ✅ Đã đếm thịt sống trong tủ
 - ✅ Không còn bàn mở
-- ✅ Người giao nộp hết tiền (COD)
 - ✅ Đã duyệt hết yêu cầu chờ
 
 Chốt ngày → Khóa sổ ngày đó trong Sổ sách. Lưu snapshot: doanh thu, lãi gộp, hao hụt, tồn kho cuối.

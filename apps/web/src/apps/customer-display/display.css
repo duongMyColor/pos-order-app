@@ -1,0 +1,8 @@
+/* CMP-C-08: số mới sẵn sàng nhấp nháy 3 lần rồi dừng (không lặp vô hạn), chỉ animate opacity. */
+@keyframes qb-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.qb-pulse {
+  animation: qb-pulse 0.6s ease-out 3;
+}

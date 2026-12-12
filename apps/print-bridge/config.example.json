@@ -1,0 +1,6 @@
+{
+  "server": "http://127.0.0.1:8787",
+  "token": "",
+  "printer": { "type": "tcp", "host": "192.168.1.100", "port": 9100 },
+  "ui_port": 9100
+}

@@ -1,0 +1,1 @@
+{ "name": "Quán Quay · POS", "short_name": "POS", "start_url": "/pos/", "scope": "/pos/", "display": "standalone", "orientation": "any", "background_color": "#F3F6F2", "theme_color": "#1D7349", "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }] }

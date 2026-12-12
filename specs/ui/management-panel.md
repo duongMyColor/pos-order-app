@@ -85,7 +85,6 @@
 - Mua nguyên liệu
 - Kiểm kê tuần
 - Nợ NCC
-- Định mức
 
 ## Nhân viên
 

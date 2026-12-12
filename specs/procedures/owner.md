@@ -44,7 +44,7 @@
 4. Lệch → xem ảnh phiếu giao, hỏi quản lý
 
 ### Kiểm kê nguyên liệu:
-1. Xem báo cáo: NL mua vs Tiêu hao theo định mức
+1. Xem báo cáo: NL mua vs Tiêu hao giữa 2 lần kiểm kê (theo định mức: mở rộng sau)
 2. Chênh lệch lớn → kiểm tra thực tế
 
 ### Thanh toán NCC:
