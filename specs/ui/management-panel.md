@@ -1,6 +1,7 @@
 # Màn hình quản lý (Management Panel)
 
 > Status: Draft | Priority: P1 | Depends on: features/shift-cashier.md, features/bookkeeping.md
+> Giao diện chi tiết: [design-system/13-components-management.md](../design-system/13-components-management.md)
 
 ## Truy cập
 
@@ -10,23 +11,23 @@
 ## Layout
 
 ```
-┌──────────┬──────────────────────────────────┐
-│ SIDEBAR  │           NỘI DUNG               │
-│          │                                    │
-│ Tổng quan│  [KPI Cards]                      │
-│ Ca / Két │                                    │
-│ Sổ sách  │  Doanh thu hôm nay: 12.5M        │
-│ Kho      │  Đơn hàng: 87                     │
-│ Thịt sống│  Trung bình/đơn: 143k            │
-│ NL       │  Lệch két: 0                      │
-│ Nhân viên│  Lệch kho: -2 phần               │
-│ KM       │                                    │
-│ Khách    │  [Biểu đồ doanh thu theo giờ]    │
-│ Cài đặt  │                                    │
-│ Gian lận*│  [Chờ duyệt: 2 yêu cầu]         │
-└──────────┴──────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│ [Người đăng nhập · Vai trò]              Ca sáng · Két   │
+├──────────────────────────────────────────────────────────┤
+│ (Tổng quan)(Ca/Két)(Sổ sách*)(Kho)(Thịt sống)(NL)(NV)    │
+│ (KM*)(Khách)(Cài đặt*)(Gian lận*)  ◄─ chip ngang, vuốt ─►│
+├──────────────────────────────────────────────────────────┤
+│                     NỘI DUNG                             │
+│  [KPI Cards]                                             │
+│  Doanh thu hôm nay: 12.5M · Đơn hàng: 87                 │
+│  Trung bình/đơn: 143k · Lệch két: 0 · Lệch kho: -2 phần  │
+│  [Biểu đồ doanh thu theo giờ]                            │
+│  [Chờ duyệt: 2 yêu cầu]                                  │
+└──────────────────────────────────────────────────────────┘
 * Chỉ Chủ thấy
 ```
+
+Điều hướng bằng **thanh chip ngang** cuộn được, có badge đếm việc cần xử lý. Bố cục này dùng tốt cả trên điện thoại của chủ/QL.
 
 ## Tổng quan (Dashboard)
 
@@ -115,7 +116,7 @@
 - Chi phí cố định
 - Phí nền tảng
 - Máy in
-- Giao diện (light/dark)
+- Giao diện: Sáng / Tối / Theo máy (mặc định Sáng)
 
 ## Gian lận (chỉ Chủ)
 

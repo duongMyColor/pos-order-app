@@ -1,6 +1,7 @@
 # Màn hình POS
 
 > Status: Draft | Priority: P0 | Depends on: features/pos-order.md, features/payment.md
+> Giao diện chi tiết (màu, cỡ chữ, component): [design-system/11-components-pos.md](../design-system/11-components-pos.md)
 
 ## Layout tổng quan (tablet landscape)
 
@@ -29,6 +30,8 @@
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+Khi có đơn chặt xong, giữa lưới món và giỏ hàng hiện thêm **sidebar "Chặt xong"**: rộng 220px khi mở, thu gọn còn 48px (chỉ hiện số). Xem CMP-P-16.
+
 ## Header
 
 | Phần tử | Mô tả |
@@ -39,11 +42,12 @@
 | Két hiện tại | Realtime, chỉ NV thấy trong ca |
 | Cài đặt ⚙ | Menu: Sổ chi, Ca của tôi, Kho |
 
-## Menu Grid (bên trái, ~60%)
+## Menu Grid (bên trái, co giãn theo phần còn lại)
 
 - Tab danh mục ở trên
-- Grid 3-4 cột (tùy màn hình)
-- Mỗi ô: Hình + Tên + Giá mặc định
+- Grid tự chia cột, mỗi ô rộng tối thiểu 150px (130px ở màn 700–900px)
+- Mỗi ô: Tên + Giá mặc định + dòng tồn kho. **Không có ảnh món**
+- Món sắp hết → pill vàng "Còn x kg"
 - Món "Hết" → xám + badge "HẾT"
 - Vuốt ngang chuyển danh mục
 - Thanh tìm kiếm: bỏ dấu, tìm mờ
@@ -57,7 +61,7 @@
   - Số lượng: +/−
   - [Thêm vào giỏ]
 
-## Giỏ hàng (bên phải, ~40%)
+## Giỏ hàng (bên phải, rộng cố định 360px)
 
 - Số thứ tự đơn (auto-increment trong ngày)
 - Loại đơn: Quầy / Bàn X / Hẹn / Grab
@@ -78,12 +82,13 @@
 
 | Thiết bị | Layout |
 |----------|--------|
-| Tablet 10"+ landscape | 2 cột: Menu + Giỏ |
-| Tablet portrait | Menu trên, Giỏ dưới (scroll) |
+| Màn ≥ 901px (tablet 10"+ ngang) | Menu + [sidebar Chặt xong] + Giỏ 360px |
+| Màn 700–900px | Menu + Giỏ 300px; sidebar Chặt xong thành hàng ngang |
+| Màn < 700px (tablet dọc) | Menu trên, Giỏ dưới (scroll) |
 | Điện thoại | Không khuyến khích, nhưng hoạt động 1 cột |
 
 ## Dark mode
 
 - Mặc định: Light
-- Toggle ở Cài đặt
-- CSS variables cho toàn bộ màu
+- Cài đặt có 3 lựa chọn: Sáng / Tối / Theo máy
+- Màu lấy từ CSS variables, dùng qua Tailwind. Xem [design-system/03-colors.md](../design-system/03-colors.md)

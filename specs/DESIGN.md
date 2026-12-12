@@ -1,7 +1,9 @@
 # Thiết kế hệ thống POS Order cho quán quay nướng
 
-> Phiên bản: 0.7 · Ngày: 03/12/2026
-> Thay đổi so với 0.6: Bỏ KDS (màn hình bếp tablet) khỏi phiên bản đầu — thay bằng phiếu in bếp (NV chặt đọc phiếu giấy, báo xong bằng miệng). Specs KDS tách riêng tại [KDS.md](KDS.md) để triển khai khi mở rộng. Cập nhật thiết bị, bố trí quầy, luồng bán hàng, kiến trúc, lộ trình.
+> Phiên bản: 0.8 · Ngày: 12/12/2026
+> Thay đổi so với 0.7: Backend chuyển sang Cloudflare (Workers + Hono, D1, Durable Objects, R2). Thêm thư viện frontend, Tailwind CSS. Chi tiết tại [backend/](backend/README.md) và [design-system/](design-system/README.md).
+>
+> Thay đổi 0.7: Bỏ KDS (màn hình bếp tablet) khỏi phiên bản đầu — thay bằng phiếu in bếp (NV chặt đọc phiếu giấy, báo xong bằng miệng). Specs KDS tách riêng tại [KDS.md](KDS.md) để triển khai khi mở rộng. Cập nhật thiết bị, bố trí quầy, luồng bán hàng, kiến trúc, lộ trình.
 
 ## 1\. Mô hình vận hành
 
@@ -326,27 +328,32 @@ Màn hình khách **không cần đăng nhập**: ghép thiết bị một lần
 
 ### 4.10 Offline
 
-- POS lưu dữ liệu vào IndexedDB, mất mạng vẫn bán được (tiền mặt).
-- Hàng đợi đồng bộ: đơn tạo offline tự đẩy lên server khi có mạng lại.
-- Máy in phiếu bếp dùng kết nối LAN, không phụ thuộc internet. Mất mạng → thu ngân gọi miệng.
+- POS lưu dữ liệu vào IndexedDB, mất mạng vẫn bán được (tiền mặt). Chi tiết: [backend/09-database-local.md](backend/09-database-local.md).
+- Hàng đợi đồng bộ: đơn tạo offline tự đẩy lên server khi có mạng lại. Chi tiết: [backend/06-offline-sync.md](backend/06-offline-sync.md).
+- In: lệnh in đi qua cloud tới Print Bridge tại quán. Mất internet → lệnh in xếp hàng, có mạng in bù; phiếu bếp thu ngân gọi miệng. Bản sau: in trực tiếp qua LAN. Chi tiết: [backend/08-print-bridge.md](backend/08-print-bridge.md).
 
 ## 5\. Kiến trúc kỹ thuật
 
 ```
- ┌─────────┐  ┌──────────────┐  ┌────────────┐
+ ┌─────────┐  ┌───────────────┐  ┌────────────┐
  │   POS   │  │ Màn hình Khách│  │  Quản lý   │
- └────┬────┘  └──────┬───────┘  └─────┬──────┘
-      └─────── Web app React (PWA), 1 codebase ─────┘
-                   │ REST + WebSocket
-            ┌──────▼───────┐      ┌────────────┐
-            │  API Server  │◄────►│ PostgreSQL │
-            │ Node/NestJS  │      └────────────┘
-            └──┬────────┬──┘
-     webhook   │        │ lệnh in
- ┌─────────────▼─┐  ┌───▼──────────────┐
- │ SePay / PayOS │  │ Print Bridge     │ (chạy ở máy quầy,
- │ (báo có NH)   │  │ ESC/POS qua LAN  │  gửi tới máy in)
- └───────────────┘  └──────────────────┘
+ └────┬────┘  └───────┬───────┘  └─────┬──────┘
+      └──── Web app React (PWA), 1 codebase ───┘
+                      │ HTTPS (REST) + WebSocket
+ ┌────────────────────▼────────── CLOUDFLARE ──────────────┐
+ │  Worker "pos-app" (Hono): frontend + /api + /webhooks   │
+ │     │                 │                    │            │
+ │  ┌──▼───┐   ┌─────────▼────────┐   ┌───────▼────┐       │
+ │  │  D1  │   │ Durable Object   │   │ R2 (ảnh,   │       │
+ │  │(SQL) │   │ StoreHub: realtime│  │  sao lưu)  │       │
+ │  └──────┘   │ số thứ tự, in    │   └────────────┘       │
+ │             └─────────┬────────┘                        │
+ └──────▲────────────────┼─────────────────────────────────┘
+  webhook│                │ WebSocket (lệnh in)
+ ┌──────┴──────┐  ┌──────▼───────────┐
+ │ SePay       │  │ Print Bridge     │ (chạy ở máy tại quán,
+ │ (báo có NH) │  │ ESC/POS → máy in │  tự kết nối ra cloud)
+ └─────────────┘  └──────────────────┘
          ┌───────────────┐
          │  Zalo OA API  │ (giai đoạn sau, khi 200+ khách)
          └───────────────┘
@@ -355,11 +362,16 @@ Màn hình khách **không cần đăng nhập**: ghép thiết bị một lần
 | Thành phần | Công nghệ | Lý do |
 | :---- | :---- | :---- |
 | Frontend | **React + TypeScript + Vite, PWA**, 1 codebase cho 4 màn hình | Không cần app di động, tiết kiệm công |
-| Backend | Node.js (NestJS) + Socket.IO | Realtime KDS ↔ POS ↔ màn khách |
-| CSDL | PostgreSQL | Giao dịch tiền cần nhất quán |
-| Báo có ngân hàng | SePay / PayOS / Casso (webhook) | Tự xác nhận chuyển khoản |
-| Offline | IndexedDB + hàng đợi đồng bộ ở POS | Mất mạng vẫn bán được (tiền mặt) |
-| In | Print Bridge (Node) → máy in nhiệt LAN | Rẻ, phổ biến |
+| Giao diện | **Tailwind CSS v3.4** + CSS variables; font Be Vietnam Pro + Lexend tự host | Nhẹ, chạy trên mọi thiết bị phổ biến từ Chrome 87 / Safari 14.5 (máy cấu hình thấp) |
+| Thư viện frontend | Zustand (state), TanStack Query (Quản lý), Dexie (offline), wouter (router), react-virtual (danh sách dài), qrcode-generator | Chọn thư viện nhỏ; chi tiết tại [design-system/02-tech-stack.md](design-system/02-tech-stack.md) |
+| Hạ tầng | **Cloudflare** (Workers Paid ~$5/tháng) | Không cần thuê máy chủ; chi tiết [backend/](backend/README.md) |
+| Backend | **Cloudflare Workers + Hono** (TypeScript) | Nhẹ, viết riêng cho Workers |
+| Realtime | **Durable Objects** (WebSocket), mỗi quán 1 object | Thay Socket.IO; còn cấp số thứ tự và giữ hàng đợi in |
+| CSDL | **Cloudflare D1** (SQLite) + Drizzle ORM; ghi nguyên tử bằng batch | Giao dịch tiền nhất quán; dữ liệu 1 quán rất nhỏ |
+| Lưu file | **Cloudflare R2** | Ảnh chứng từ, sao lưu hằng đêm |
+| Báo có ngân hàng | **SePay** (webhook) | Tự xác nhận chuyển khoản |
+| Offline | IndexedDB (Dexie) + hàng đợi đồng bộ ở POS | Mất mạng vẫn bán được (tiền mặt) |
+| In | Print Bridge (Node, tại quán) → máy in nhiệt LAN/USB | Rẻ, phổ biến, in được từ mọi thiết bị |
 | Zalo OA | API Zalo OA (gói Tăng trưởng ~208k/tháng) | Gửi tin tự động cho khách |
 
 ## 6\. Mô hình dữ liệu

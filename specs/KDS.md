@@ -70,9 +70,9 @@
 ## Kiến trúc
 
 ```
-POS ──WebSocket──► API Server ──WebSocket──► KDS tablet
-                                              │
-                   ◄── "Xong" ◄───────────────┘
+POS ──HTTPS──► Worker ──► StoreHub (Durable Object) ──WebSocket──► KDS tablet
+ ▲                               │                                     │
+ └──── WebSocket "Xong" ◄────────┴──────────── "Xong" ◄────────────────┘
 ```
 
 - POS tạo đơn → server push phiếu cho KDS.

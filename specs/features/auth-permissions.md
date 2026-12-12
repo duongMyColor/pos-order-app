@@ -4,7 +4,7 @@
 
 ## Đăng nhập
 
-- Đăng nhập bằng PIN 4 số trên máy quầy
+- Đăng nhập bằng **PIN 5 số** trên máy quầy và trên điện thoại Quản lý
 - Mỗi người 1 PIN riêng
 - Nút "Đổi người" ở header POS
 - Mọi thao tác sau đó ghi đúng tên người đang đăng nhập

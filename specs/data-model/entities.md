@@ -2,22 +2,41 @@
 
 > Status: Draft | Priority: P0 | Depends on: DESIGN.md
 
+## Quy ước kiểu dữ liệu
+
+Đã duyệt 12/12/2026 theo [backend/10-database-d1.md](../backend/10-database-d1.md) (DB-02). **Không dùng số thực** cho tiền, kho, điểm.
+
+| Kiểu trong file này | Lưu trên D1 | Ghi chú |
+|---------------------|-------------|---------|
+| `UUIDv7` / `string` (PK) | `TEXT` | UUIDv7 do client hoặc server tạo |
+| `int` (tiền) | `INTEGER` | Đồng |
+| `int` (khối lượng) | `INTEGER` | **Gram** (3,5 kg = 3500), hiển thị đổi ra kg/lạng |
+| `int` (phần trăm) | `INTEGER` | **Phần nghìn** (4,5% = 45) |
+| `int` (nguyên liệu) | `INTEGER` | Phần nghìn của đơn vị (`unit`) |
+| `timestamp` | `INTEGER` | Unix ms UTC; ngày kinh doanh tính theo giờ VN |
+| `date` | `TEXT` | `YYYY-MM-DD` |
+| `bool` | `INTEGER` | 0/1 |
+| `enum` | `TEXT` + `CHECK` | — |
+| `JSON` | `TEXT` | — |
+
+Mọi bảng nghiệp vụ có thêm `store_id`, `created_at`, `updated_at` ([DB-03](../backend/10-database-d1.md)).
+
 ## 1. Cửa hàng & Cơ sở
 
 ### Store (Chi nhánh)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | name | string | Tên quán |
 | address | string | Địa chỉ |
 | phone | string | SĐT |
-| tax_rate | decimal | Thuế ước tính (mặc định 4.5%) |
+| tax_rate | int | Thuế ước tính, phần nghìn (mặc định 45 = 4,5%) |
 | wifi_note | string | Thông tin WiFi hiện cho khách |
 
 ### Area (Khu vực bàn)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | name | string | "Trong nhà", "Ngoài trời" |
 
 ### Table (Bàn)
@@ -33,10 +52,10 @@
 ### Staff (Nhân viên)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | name | string | Tên |
 | role_id | FK → Role | Vai trò |
-| pin_hash | string | PIN 4 số (hashed) |
+| pin_hash | string | PIN 5 số (hashed) |
 | phone | string | SĐT (chặn tích điểm vào SĐT NV) |
 | shift | string | "Sáng", "Chiều", "Cả ngày" |
 | active | bool | Đang làm việc |
@@ -109,11 +128,11 @@
 ### MenuItemUnit (Đơn vị bán)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | item_id | FK → MenuItem | Món |
 | name | string | "1 con", "Nửa con", "1/4 con", "1 lạng", "1 ký", "phần" |
 | price | int | Giá (VNĐ) |
-| conversion | decimal | Hệ số quy đổi ra kg (VD: nửa con = 1.1 kg) |
+| conversion | int | Quy đổi ra gram (VD: nửa con = 1100) |
 
 **Ví dụ menu:**
 
@@ -159,24 +178,24 @@
 | id | string | PK: "vitquay", "gaquay", "heoquay", "suon" |
 | name | string | "Vịt quay", "Gà quay", "Heo quay", "Sườn quay" |
 | unit | string | "kg" |
-| qty | decimal | Tồn kho hiện tại (kg) |
-| low | decimal | Ngưỡng cảnh báo sắp hết |
+| qty | int | Tồn kho hiện tại (gram) |
+| low | int | Ngưỡng cảnh báo sắp hết (gram) |
 | cost | int | Giá vốn/kg |
-| per_con | decimal? | Kg trung bình 1 con (VD: vịt = 2.2kg) |
-| sold | decimal | Đã bán hôm nay |
-| discard | decimal | Đã bỏ hôm nay |
-| meal | decimal | NV ăn hôm nay |
-| shrink | decimal | Hao hụt (cân thực - máy tính) |
+| per_con | int? | Gram trung bình 1 con (VD: vịt = 2200) |
+| sold | int | Đã bán hôm nay (gram) |
+| discard | int | Đã bỏ hôm nay (gram) |
+| meal | int | NV ăn hôm nay (gram) |
+| shrink | int | Hao hụt (cân thực - máy tính), gram |
 | keep | bool | Giữ sang ngày mai |
 | off | bool | Đã tắt bán (hết món) |
 
 ### StockMove (Biến động kho)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | product_id | FK → FinishedProduct | Mặt hàng |
 | type | enum | in (nhập lò), out (bỏ/hỏng), meal (NV ăn), count (chốt kho) |
-| qty | decimal | Số lượng (kg) |
+| qty | int | Số lượng (gram) |
 | con | int? | Số con (khi nhập lò loại gia cầm) |
 | reason | string | Ghi chú |
 | staff_id | FK → Staff | Người thực hiện |
@@ -188,14 +207,14 @@
 ### StockCount (Chốt kho)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | product_id | FK → FinishedProduct | Mặt hàng |
-| pos_qty | decimal | Tồn theo máy |
-| actual_qty | decimal | Cân thực |
-| variance | decimal | Chênh lệch (pos - actual) |
-| variance_pct | decimal | % hao hụt |
-| discard_qty | decimal | Phần bỏ đi |
-| keep_qty | decimal | Giữ sang mai |
+| pos_qty | int | Tồn theo máy (gram) |
+| actual_qty | int | Cân thực (gram) |
+| variance | int | Chênh lệch (pos - actual), gram |
+| variance_pct | int | Hao hụt, phần nghìn (25 = 2,5%) |
+| discard_qty | int | Phần bỏ đi (gram) |
+| keep_qty | int | Giữ sang mai (gram) |
 | note | string? | Ghi chú (bắt buộc nếu > 5%) |
 | closed_by | string | Người cân |
 | confirmed_by | string | Người xác nhận |
@@ -208,12 +227,12 @@
 |-------|------|-------|
 | id | string | PK: "vitquay", "gaquay" |
 | name | string | "Vịt sống", "Gà sống" |
-| per_con | decimal | Kg trung bình 1 con |
+| per_con | int | Gram trung bình 1 con |
 
 ### RawBuy (Phiếu mua thịt sống)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | raw_id | FK → RawMeat | Loại |
 | con | int | Số con |
 | amount | int | Số tiền |
@@ -244,8 +263,8 @@
 | id | string | PK |
 | name | string | "Gạo", "Rau sống", "Nước mắm", "Bia lon" |
 | unit | string | "kg", "lít", "lon" |
-| stock | decimal | Tồn hiện tại |
-| low | decimal | Ngưỡng tối thiểu |
+| stock | int | Tồn hiện tại, phần nghìn của `unit` (1,5 kg = 1500) |
+| low | int | Ngưỡng tối thiểu, phần nghìn của `unit` |
 | cost | int | Giá vốn/đơn vị |
 | off | bool | Đã tắt |
 
@@ -254,7 +273,7 @@
 |-------|------|-------|
 | item_id | FK → MenuItem | Món |
 | ingredient_id | FK → Ingredient | Nguyên liệu |
-| amount | decimal | Lượng dùng mỗi phần |
+| amount | int | Lượng dùng mỗi phần, phần nghìn của `unit` (0,15 kg = 150) |
 
 **Ví dụ định mức:**
 - Cơm vịt: 0.15 kg gạo, 0.03 kg rau sống
@@ -263,9 +282,9 @@
 ### IngredientPurchase (Phiếu nhập nguyên liệu)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | ingredient_id | FK → Ingredient | Nguyên liệu |
-| qty | decimal | Số lượng |
+| qty | int | Số lượng, phần nghìn của `unit` |
 | unit_price | int | Đơn giá |
 | total | int | Thành tiền |
 | supplier | string | Nơi mua |
@@ -282,7 +301,7 @@
 ### Customer (Khách hàng)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | phone | string | SĐT (unique, dùng tra cứu tại quầy) |
 | name | string? | Tên (thu sau qua Zalo) |
 | birthday | date? | Ngày sinh |
@@ -298,7 +317,7 @@
 ### PointLog (Lịch sử điểm)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | customer_id | FK → Customer | Khách |
 | order_id | FK → Order? | Đơn liên quan |
 | type | enum | earn / redeem / expire / bonus |
@@ -318,7 +337,7 @@
 ### Order (Đơn)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | code | string | Mã đơn tự tăng |
 | type | enum | quick / table / preorder / delivery |
 | channel | enum | counter / dine_in / table / preorder / delivery |
@@ -347,7 +366,7 @@
 ### OrderItem (Chi tiết đơn)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | order_id | FK → Order | Đơn |
 | item_id | FK → MenuItem | Món |
 | unit_id | FK → MenuItemUnit | Đơn vị bán |
@@ -360,12 +379,12 @@
 | void_reason | string? | Lý do hủy |
 | void_req | bool | Đang chờ duyệt hủy |
 | stock_deducted | bool | Đã trừ kho |
-| conversion | decimal | Quy đổi kg đã trừ |
+| conversion | int | Quy đổi gram đã trừ |
 
 ### Payment (Thanh toán)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | order_id | FK → Order | Đơn |
 | method | enum | cash / qr / mix / cod / app |
 | amount | int | Số tiền |
@@ -380,7 +399,7 @@
 ### Shift (Ca)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | name | string | "Ca sáng", "Ca chiều" |
 | cashier | string | NV order đứng quầy |
 | opening_cash | int | Tiền đầu ca |
@@ -403,7 +422,7 @@ expected = opening_cash + cash_revenue + cash_deposits - cash_expenses
 ### Expense (Khoản chi)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | category | enum | than_gas / da / rau / nhap_nguyen_lieu / luong / dien / khac |
 | description | string | Nội dung chi tiết |
 | amount | int | Số tiền |
@@ -418,12 +437,12 @@ expected = opening_cash + cash_revenue + cash_deposits - cash_expenses
 ### Promotion (Chương trình KM)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | name | string | Tên chương trình |
 | type | enum | pct (giảm %) / amt (giảm tiền) |
-| value | decimal | Mức giảm |
+| value | int | Mức giảm: phần nghìn nếu `pct` (100 = 10%), đồng nếu `amt` |
 | min_order | int | Đơn tối thiểu |
-| hours | int[]? | [from, to] - giờ áp dụng |
+| hours | JSON? | [from, to] - giờ áp dụng |
 | start_date | date? | Ngày bắt đầu |
 | end_date | date? | Ngày kết thúc |
 | active | bool | Đang chạy |
@@ -436,7 +455,7 @@ expected = opening_cash + cash_revenue + cash_deposits - cash_expenses
 ### AuditLog (Nhật ký kiểm soát)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | type | enum | Xem bên dưới |
 | staff | string | Người thực hiện |
 | approver | string? | Người duyệt |
@@ -487,7 +506,7 @@ Doanh thu bán hàng
 ### PrintJob (Lệnh in)
 | Field | Type | Mô tả |
 |-------|------|-------|
-| id | UUID | PK |
+| id | UUIDv7 | PK |
 | order_id | FK → Order | Đơn |
 | type | enum | receipt (hóa đơn) / kitchen (phiếu bếp) |
 | status | enum | pending / done / error |

@@ -7,7 +7,7 @@
 
 - **Loại hình:** Quán thịt quay nướng (vịt, gà, heo). 80% mang đi, 20% ăn tại chỗ.
 - **Nhân sự:** 2 người cùng đứng quầy (NV thu ngân + NV chặt) + Quản lý + Chủ
-- **Tech:** Web app (PWA), React + TypeScript + Vite, NestJS backend, PostgreSQL
+- **Tech:** Web app (PWA), React + TypeScript + Vite + Tailwind CSS; backend trên Cloudflare (Workers + Hono, D1, Durable Objects, R2)
 - **Thanh toán:** Tiền mặt + VietQR (không nhận thẻ)
 - **Đặc thù:** Bán theo con/nửa con/lạng/ký, hao hụt chặt thịt, quay theo lô
 
@@ -16,6 +16,33 @@
 ### Thiết kế hệ thống
 - [DESIGN.md](DESIGN.md) — Kiến trúc, tech stack, mô hình vận hành, luồng nghiệp vụ, lộ trình
 - [KDS.md](KDS.md) — Màn hình bếp (phiên bản mở rộng, chưa triển khai v1)
+
+### Design System (giao diện & công nghệ frontend)
+- [design-system/README.md](design-system/README.md) — Mục lục, cách kiểm soát, quyết định đã chốt
+- [design-system/01-devices-performance.md](design-system/01-devices-performance.md) — Thiết bị tối thiểu, ngân sách hiệu năng
+- [design-system/02-tech-stack.md](design-system/02-tech-stack.md) — Công nghệ frontend, Tailwind, quy tắc code cho máy yếu
+- [design-system/03-colors.md](design-system/03-colors.md) — Màu sắc light/dark, màu trạng thái
+- [design-system/04-typography.md](design-system/04-typography.md) — Font, cỡ chữ, định dạng tiền
+- [design-system/05-layout-spacing.md](design-system/05-layout-spacing.md) — Khoảng cách, kích thước chạm, điểm ngắt, chuyển động
+- [design-system/10-components-base.md](design-system/10-components-base.md) — Component cơ bản
+- [design-system/11-components-pos.md](design-system/11-components-pos.md) — Component màn POS
+- [design-system/12-components-customer-display.md](design-system/12-components-customer-display.md) — Component màn hình khách
+- [design-system/13-components-management.md](design-system/13-components-management.md) — Component màn Quản lý
+
+### Backend (Cloudflare)
+- [backend/README.md](backend/README.md) — Mục lục, nguyên tắc, quyết định đã chốt (BE1–BE6), thay đổi kéo theo (C1–C5)
+- [backend/01-architecture.md](backend/01-architecture.md) — Kiến trúc trên Cloudflare, luồng chính
+- [backend/02-tech-stack.md](backend/02-tech-stack.md) — Hono, D1, Durable Objects, Drizzle, cấu trúc repo, `wrangler.jsonc`
+- [backend/03-api-conventions.md](backend/03-api-conventions.md) — Quy ước API, đơn vị dữ liệu, chống ghi trùng
+- [backend/04-auth-security.md](backend/04-auth-security.md) — Ghép thiết bị, PIN, phân quyền, bảo mật
+- [backend/05-realtime.md](backend/05-realtime.md) — WebSocket StoreHub, sự kiện
+- [backend/06-offline-sync.md](backend/06-offline-sync.md) — Bán khi mất mạng, đồng bộ
+- [backend/07-payment-webhook.md](backend/07-payment-webhook.md) — VietQR + webhook SePay
+- [backend/08-print-bridge.md](backend/08-print-bridge.md) — In qua Print Bridge
+- [backend/09-database-local.md](backend/09-database-local.md) — Database trên máy (IndexedDB/Dexie): bảng, làm mới, dọn dẹp, bảo mật
+- [backend/10-database-d1.md](backend/10-database-d1.md) — Database trên cloud (D1): kiểu dữ liệu, migration, sao lưu, D1 cục bộ khi dev
+- [backend/11-deployment-ops.md](backend/11-deployment-ops.md) — Môi trường, CI/CD, giám sát, chi phí
+- [backend/12-api-catalog.md](backend/12-api-catalog.md) — Danh sách API theo module
 
 ### Data Model
 - [data-model/entities.md](data-model/entities.md) — Tất cả entities, fields, constraints, quan hệ

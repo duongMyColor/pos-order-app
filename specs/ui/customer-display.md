@@ -33,7 +33,7 @@ Khi NV đang thêm món, màn hình khách hiện realtime:
 └─────────────────────────────────┘
 ```
 
-Cập nhật realtime qua Socket.IO khi NV thêm/xóa món.
+Cập nhật realtime qua WebSocket (Durable Object StoreHub, [backend/05-realtime.md](../backend/05-realtime.md)) khi NV thêm/xóa món.
 
 ### Chế độ 2: Bảng số (Queue Board)
 
@@ -97,7 +97,7 @@ Số: 45
 - Tablet 10" đặt quay ra khách (cùng mạng WiFi)
 - Mở URL: `{domain}/customer-display`
 - Không cần đăng nhập
-- Kết nối POS qua Socket.IO (realtime)
+- Kết nối POS qua WebSocket (Durable Object StoreHub)
 - Tự reconnect khi mất mạng
 
 ## Âm thanh

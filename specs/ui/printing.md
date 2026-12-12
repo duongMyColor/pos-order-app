@@ -5,8 +5,10 @@
 ## Máy in
 
 - Máy in nhiệt 80mm (giấy cuộn)
-- Kết nối: USB hoặc WiFi/Bluetooth
-- Thư viện: Web Bluetooth API hoặc ESC/POS qua proxy
+- Kết nối: **mạng LAN/WiFi** (khuyến nghị), hoặc **USB** cắm vào máy chạy Print Bridge
+- In qua **Print Bridge**: chương trình nhỏ (Node) chạy trên 1 máy trong quán, nhận lệnh in từ server và gửi lệnh ESC/POS tới máy in. Xem [DESIGN.md](../DESIGN.md) mục 5
+- **Không dùng Web Bluetooth / WebUSB**: không chạy trên iPad, iPhone và Firefox. Dự án phải chạy trên mọi thiết bị ([design-system/02-tech-stack.md](../design-system/02-tech-stack.md) TECH-16)
+- Nhờ vậy POS chạy trên máy nào (tablet Android, iPad, Windows, điện thoại) cũng in được
 
 ## Loại phiếu in
 
