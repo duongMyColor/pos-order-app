@@ -1,5 +1,5 @@
 /**
- * Kết nối realtime cho màn Quản lý (backend/05 RT-02): device token + session.
+ * Kết nối realtime cho màn Quản lý (backend/05 RT-02): session (Quản lý web không có device token — SEC-04).
  * Một kết nối dùng chung cho mọi tab; tab nào cần thì đăng ký nghe sự kiện.
  */
 import { useEffect, useRef } from 'react';
@@ -13,7 +13,8 @@ export function manageHub(): HubConn {
   if (conn) return conn;
   conn = connectHub(() => {
     const a = getAuth();
-    return a.device && a.session ? { token: a.device, session: a.session } : null;
+    // SEC-04: Quản lý web chỉ có phiên (không device token).
+    return a.session ? { token: a.device ?? '', session: a.session } : null;
   });
   return conn;
 }

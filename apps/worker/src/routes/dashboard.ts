@@ -11,6 +11,7 @@ import { iso, now } from '../lib/http';
 import { denyDisplay, requireBase, requireSession } from '../middleware/auth';
 import { addDays, computePL, isDay, loadStore, soldIn } from '../services/books-calc';
 import { healthCheck } from './fraud';
+import { cashDiffLimit } from '../services/store-settings';
 
 export const dashboardRoutes = new Hono<AppEnv>();
 dashboardRoutes.use('*', requireSession, denyDisplay);
@@ -27,6 +28,7 @@ dashboardRoutes.get('/reports/owner-kpis', requireBase('owner'), async (c) => {
   const yesterday = addDays(day, -1);
   const lastWeek = addDays(day, -7);
   const st = await loadStore(db, storeId);
+  const cashLimit = await cashDiffLimit(db, storeId);
   const dayStart = Date.parse(`${day}T00:00:00Z`) - VN;
   const dayEnd = dayStart + 86_400_000;
 
@@ -90,6 +92,7 @@ dashboardRoutes.get('/reports/owner-kpis', requireBase('owner'), async (c) => {
     approvals: { pending: n(approvals[0]?.n), owner: n(approvals[0]?.owner_n) },
     open_tables: tables.map((x) => ({ id: x.id, table: x.name ?? x.table_id, total: n(x.total), minutes: Math.round((t - n(x.created_at)) / 60_000) })),
     preorders: preorders.map((x) => ({ code: x.code, name: x.customer_name, pickup_at: iso(n(x.pickup_at)), status: x.status, total: n(x.total), deposit: n(x.deposit) })),
+    cash_diff_limit: cashLimit,
     shifts: shifts.map((x) => ({
       id: x.id,
       name: x.name,
@@ -99,7 +102,7 @@ dashboardRoutes.get('/reports/owner-kpis', requireBase('owner'), async (c) => {
       diff: x.diff,
       hand_over: x.hand_over,
       received: Boolean(x.received),
-      alert: x.diff != null && Math.abs(n(x.diff)) > 20_000 ? 'cash_diff' : x.closed_at != null && n(x.hand_over) > 0 && !x.received ? 'not_received' : null,
+      alert: x.diff != null && Math.abs(n(x.diff)) > cashLimit ? 'cash_diff' : x.closed_at != null && n(x.hand_over) > 0 && !x.received ? 'not_received' : null,
     })),
     shrink: {
       closed: counts.length > 0,
@@ -114,6 +117,20 @@ dashboardRoutes.get('/reports/owner-kpis', requireBase('owner'), async (c) => {
       vs_yesterday: { revenue: pct(plToday.revenue, plYesterday.revenue), profit: pct(plToday.profit_after_tax, plYesterday.profit_after_tax), prev_revenue: plYesterday.revenue },
       vs_last_week: { revenue: pct(plToday.revenue, plLastWeek.revenue), profit: pct(plToday.profit_after_tax, plLastWeek.profit_after_tax), prev_revenue: plLastWeek.revenue },
       estimated: plToday.estimated,
+      // Thẻ "Lãi lỗ hôm nay" (management-panel.md v0.2 › Tổng quan Chủ, CMP-M-24).
+      pl: {
+        revenue: plToday.revenue,
+        app_fee: plToday.app_fee,
+        other_income: plToday.other_income + plToday.adj_in,
+        net_revenue: plToday.net_revenue,
+        cogs_meat: plToday.cogs_meat,
+        cogs_ingredients: plToday.cogs_ingredients,
+        cogs_waste: plToday.cogs_waste,
+        opex_vanhanh: plToday.opex.vanhanh + plToday.opex.khac + plToday.opex.fund_diff + plToday.opex.adj_out,
+        fixed: plToday.opex.luong + plToday.opex.matbang + plToday.opex.diennuoc + plToday.opex.depreciation,
+        tax: plToday.tax,
+        profit_after_tax: plToday.profit_after_tax,
+      },
     },
     health,
   });

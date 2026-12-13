@@ -5,7 +5,7 @@ import { formatWeight } from '@pos/shared';
 
 export function KpiCard({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: ReactNode; tone?: 'ok' | 'warn' | 'bad' }) {
   return (
-    <div className="col-span-3 rounded border border-line bg-surface p-3 max-[900px]:col-span-6 max-[520px]:col-span-12">
+    <div className="col-span-3 flex flex-col gap-1 rounded border border-line bg-surface px-4 py-3.5 max-[900px]:col-span-6 max-[520px]:col-span-12">
       <div className="text-label font-semibold uppercase text-muted">{label}</div>
       <div className={clsx('font-display text-2xl font-bold', tone === 'bad' && 'text-danger', tone === 'warn' && 'text-warn', tone === 'ok' && 'text-accent')}>{value}</div>
       {sub ? <div className="text-sm text-muted">{sub}</div> : null}

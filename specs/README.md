@@ -70,7 +70,8 @@
 ### UI / Screens
 - [ui/pos-screen.md](ui/pos-screen.md) — Màn POS: layout, lưới món, giỏ hàng, sidebar bếp
 - [ui/customer-display.md](ui/customer-display.md) — Màn hình khách: mirror + bảng gọi số
-- [ui/management-panel.md](ui/management-panel.md) — Tab Quản lý: Tổng quan, Tiền & Két, Kho, Cài đặt
+- [ui/management-panel.md](ui/management-panel.md) — Tab Quản lý: Tổng quan, Tiền & Két, Kho, Cài đặt (+ tab Sổ sách, nhóm Tài liệu)
+- [ui/docs.md](ui/docs.md) — Trang Tài liệu trong app Quản lý: Bắt đầu, Hướng dẫn, Quy trình, Hiểu Sổ sách, Gian lận
 - [ui/printing.md](ui/printing.md) — In hóa đơn + phiếu bếp, khổ 80mm, in ngầm
 
 ### Quy trình vận hành
@@ -88,7 +89,7 @@
 | Hạn mức chi NV | 200.000₫/lần, 400.000₫/ngày |
 | Hạn mức chi QL | 2.000.000₫/lần, 5.000.000₫/ngày |
 | Ngưỡng thuế | 1 tỷ/năm (dưới dùng S1a, trên dùng S2b/S2c) |
-| Mức lệch két | 20.000₫ |
+| Mức lệch két | 20.000₫ (mặc định, Chủ đổi ở Cài đặt › Hạn mức) |
 | Hao hụt bình thường | < 5% |
 | Hao hụt cảnh báo | 5–10% |
 | Hao hụt nguy hiểm | > 10% |

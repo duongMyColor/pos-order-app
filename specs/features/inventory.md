@@ -1,6 +1,7 @@
 # Kho thành phẩm
 
 > Status: Draft | Priority: P0 | Depends on: data-model/entities.md
+> 13/12/2026 — Chủ dự án duyệt làm giống prototype: giờ bán hết (Hết hàng lúc), thêm / sửa / ngưng mặt hàng kho, ghi chú trên gợi ý quay.
 
 ## Tổng quan
 
@@ -14,6 +15,8 @@ Quản lý số con/kg thành phẩm đã quay. Thịt quay theo lô trước, k
 | Gà quay | kg | 1 con ≈ 1.4 kg | 2 kg |
 | Heo quay | kg | — (mua theo kg) | 2 kg |
 | Sườn quay | kg | — (mua theo kg) | 1 kg |
+
+**Danh mục mặt hàng** (Kho › Danh mục & ngưỡng): Chủ thêm mặt hàng mới; Chủ / QL sửa (QL không đổi giá vốn, số g/con, không ngưng bán); Chủ ngưng / bán lại. Mọi thay đổi ghi nhật ký `stock.product`.
 
 ## Nhập lò (+ Nhập tồn)
 
@@ -34,7 +37,7 @@ Quản lý số con/kg thành phẩm đã quay. Thịt quay theo lô trước, k
 ## Cảnh báo sắp hết
 
 - Tồn ≤ ngưỡng → pill vàng "Sắp hết: còn x kg" trên POS
-- Tồn = 0 → tự bật "Hết món", disable trên POS
+- Tồn = 0 → tự bật "Hết món", disable trên POS; máy ghi giờ bán hết (`sold_out_at`, cột "Hết hàng lúc" ở Kho)
 - Nhập thêm → tự mở lại
 
 ## Bật/tắt món thủ công
@@ -59,7 +62,7 @@ Quản lý số con/kg thành phẩm đã quay. Thịt quay theo lô trước, k
 1. Đặt từng loại thịt còn lại lên cân, có NV chặt chứng kiến
 2. Phần bỏ cuối ngày: chụp ảnh (bắt buộc)
 3. Gõ vào cột "Cân thực" từng mặt hàng
-4. Món không giữ qua đêm: máy tự điền "Bỏ đi". Giữ lại → sửa "Giữ sang mai"
+4. Cột nhập là **"Bỏ đi (kg)"**: món không giữ qua đêm → máy tự điền Bỏ đi = Cân thực; món giữ qua đêm → Bỏ đi = 0. Giữ lại một phần → sửa số Bỏ đi. **Giữ sang mai = Cân thực − Bỏ đi** (máy tính, là tồn đầu ngày mai). Món không giữ qua đêm mà vẫn giữ lại → ghi lý do. *(13/12/2026, chủ dự án duyệt làm theo prototype.)*
 5. Lệch > 5%: cân lại lần 2, ghi lý do bắt buộc
 6. Bấm "Xác nhận chốt kho" → ghi tên người chốt + giờ
 
@@ -85,6 +88,7 @@ Máy tự tính dựa trên:
 - Nếu hàng bỏ > 5%: giảm 10%
 - Hiện: "Vịt quay: 11 con ≈ 24.2 kg"
 - Cộng thêm đơn đặt trước ngày mai
+- Mỗi món kèm "≈ X · {Thứ} tuần trước bán Y" và ghi chú lý do điều chỉnh: "hết sớm → +15%", "bỏ > 5% → −10%", "đơn hẹn +N g"
 
 ## Lịch sử kho
 

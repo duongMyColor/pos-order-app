@@ -5,7 +5,7 @@
 import clsx from 'clsx';
 import { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react';
 import { formatMoney, formatVnd, formatWeight, isPeakHour, LIMITS, matchesSearch, uuidv7, type CartLine, type MenuItem, type MenuUnit } from '@pos/shared';
-import { Button, InfoBox, Pill, QtyStepper, Seg, toast } from '../../design-system/components';
+import { Button, Chip, InfoBox, Pill, QtyStepper, Seg, toast } from '../../design-system/components';
 import { api, ApiError, errorMessage } from '../../shared/api';
 import { withApproval } from './Approve';
 import { ItemPicker } from './ItemPicker';
@@ -16,7 +16,10 @@ import { addLine, cartLines, cartTotals, clearCart, hasPerm, setQty, unitPriceFo
 import { logCartCleared, sendCartMirror } from './sync';
 
 // ---------------------------------------------------------------- Lưới món
-const MenuTile = memo(function MenuTile({ item, units, onPick }: { item: MenuItem; units: MenuUnit[]; onPick: (item: MenuItem) => void }) {
+/** Pill tồn kho góc phải ô món (CMP-P-03): xanh "Còn x kg" · vàng sắp hết · đỏ "Hết". */
+const STOCK_PILL = { stock: 'bg-accent-soft text-accent', low: 'bg-warn-soft text-warn', danger: 'bg-danger-soft text-danger' } as const;
+
+const MenuTile = memo(function MenuTile({ item, units, stationName, onPick }: { item: MenuItem; units: MenuUnit[]; stationName: string | undefined; onPick: (item: MenuItem) => void }) {
   const stock = usePos((s) => s.catalog?.stock);
   // Đơn Grab/Shopee: hiện giá kênh (delivery.md).
   const source = usePos((s) => (s.orderType === 'delivery' ? s.source : null));
@@ -26,22 +29,29 @@ const MenuTile = memo(function MenuTile({ item, units, onPick }: { item: MenuIte
   const prices = units.map((u) => unitPriceFor(u, source));
   const min = Math.min(...prices);
   const max = Math.max(...prices);
-  const product = def.stock[0] ? stock.find((p) => p.id === def.stock[0]!.product_id) : undefined;
-  const stockText = product ? (product.per_con ? `Còn ${formatWeight(product.qty)} ≈ ${Math.floor(product.qty / product.per_con)} con` : `Còn ${formatWeight(product.qty)}`) : null;
+  // Món không trừ kho → không có pill.
+  const product = st.low ?? (def.stock[0] ? stock.find((p) => p.id === def.stock[0]!.product_id) : undefined);
+  const pill: { tone: keyof typeof STOCK_PILL; text: string } | null = !st.sellable
+    ? { tone: 'danger', text: 'Hết' }
+    : product
+      ? { tone: st.low ? 'low' : 'stock', text: `Còn ${formatWeight(product.qty)}` }
+      : null;
+  const sub = [stationName, units.length > 1 ? 'nhiều đơn vị' : null].filter(Boolean).join(' · ');
   return (
     <button
       type="button"
       disabled={!st.sellable}
       onClick={() => onPick(item)}
       className={clsx(
-        'relative flex min-h-[104px] flex-col items-start gap-1 rounded border border-line bg-surface p-3 text-left transition-colors duration-150 hover:border-accent active:border-accent',
+        'flex min-h-[104px] flex-col items-stretch gap-1.5 rounded border border-line bg-surface p-3 text-left transition-colors duration-150 enabled:hover:border-accent enabled:active:border-accent',
         !st.sellable && 'cursor-not-allowed opacity-50',
       )}
     >
-      <span className="pr-10 font-semibold leading-tight">{item.name}</span>
-      {stockText ? <span className="text-xs text-muted">{stockText}</span> : null}
-      {st.low ? <Pill tone="low">Còn {formatWeight(st.low.qty)}</Pill> : null}
-      {!st.sellable ? <Pill tone="danger" className="absolute right-2 top-2">HẾT</Pill> : null}
+      <span className="block font-semibold leading-tight">
+        {pill ? <span className={clsx('float-right ml-1 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-tight', STOCK_PILL[pill.tone])}>{pill.text}</span> : null}
+        {item.name}
+      </span>
+      {sub ? <span className="text-[11px] text-muted">{sub}</span> : null}
       <span className="mt-auto font-bold text-accent">
         {formatMoney(min)}
         {max > min ? `–${formatMoney(max)}` : ''}
@@ -59,21 +69,29 @@ function MenuGrid({ onPick }: { onPick: (item: MenuItem) => void }) {
     for (const u of catalog?.units ?? []) m.set(u.item_id, [...(m.get(u.item_id) ?? []), u]);
     return m;
   }, [catalog?.units]);
+  const stationById = useMemo(() => new Map((catalog?.stations ?? []).map((st) => [st.id, st.name])), [catalog?.stations]);
   if (!catalog) return null;
   const items = catalog.items.filter((i) => (cat === 'all' || i.category_id === cat) && matchesSearch(i.name, q));
   return (
     <section className="flex min-w-0 flex-col gap-3">
-      <Seg value={cat} onChange={setCat} options={[{ value: 'all', label: 'Tất cả' }, ...catalog.categories.map((c) => ({ value: c.id, label: c.name }))]} />
+      {/* CMP-P-02: ô tìm (rộng hết hàng) ở trên, chip danh mục bên dưới. */}
       <input
         type="search"
         value={q}
         onChange={(e) => setQ(e.target.value)}
         placeholder="Tìm món (gõ không dấu: com vit)…"
-        className="h-[42px] w-full rounded-btn border border-line bg-surface px-3 text-md"
+        className="h-[42px] w-full rounded-btn border border-line bg-surface px-3 text-[15px]"
       />
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Danh mục">
+        {[{ id: 'all', name: 'Tất cả' }, ...catalog.categories].map((c) => (
+          <Chip key={c.id} active={cat === c.id} onClick={() => setCat(c.id)}>
+            {c.name}
+          </Chip>
+        ))}
+      </div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2.5 max-[900px]:grid-cols-[repeat(auto-fill,minmax(130px,1fr))]">
         {items.map((i) => (
-          <MenuTile key={i.id} item={i} units={unitsByItem.get(i.id) ?? []} onPick={onPick} />
+          <MenuTile key={i.id} item={i} units={unitsByItem.get(i.id) ?? []} stationName={i.station_id ? stationById.get(i.station_id) : undefined} onPick={onPick} />
         ))}
       </div>
       {!items.length ? <div className="py-8 text-center text-muted">Không tìm thấy món</div> : null}
@@ -82,9 +100,9 @@ function MenuGrid({ onPick }: { onPick: (item: MenuItem) => void }) {
 }
 
 // ---------------------------------------------------------------- Giỏ hàng
-const TYPE_LABEL: Record<OrderKind, string> = { quick: 'Quầy', table: 'Bàn', preorder: 'Hẹn', delivery: 'Grab/Shopee' };
+const TYPE_LABEL: Record<OrderKind, string> = { quick: 'Bán nhanh', table: 'Mở bàn', preorder: 'Đặt trước', delivery: 'Giao hàng' };
 
-/** CMP-P-09 OrderTypePills: Quầy / Bàn / Hẹn / Grab-Shopee. Cao ≥ 42px, đang chọn nền accent. */
+/** CMP-P-09 OrderTypePills: Bán nhanh / Mở bàn / Đặt trước / Giao hàng. Cao ≥ 42px, đang chọn nền accent. */
 function OrderTypePills() {
   const orderType = usePos((s) => s.orderType);
   const online = usePos((s) => s.online);
@@ -97,7 +115,7 @@ function OrderTypePills() {
     sendCartMirror();
   };
   return (
-    <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Loại đơn">
+    <div className="flex flex-wrap gap-1" role="group" aria-label="Loại đơn">
       {(Object.keys(TYPE_LABEL) as OrderKind[]).map((t) => (
         <button
           key={t}
@@ -107,8 +125,8 @@ function OrderTypePills() {
           disabled={(t !== 'quick' && !online) || (t === 'preorder' && !canPreorder) || (!!tableSel?.order_id && t !== 'table')}
           onClick={() => pick(t)}
           className={clsx(
-            'min-h-[42px] rounded-btn border px-1 text-sm font-semibold transition-colors duration-150 disabled:opacity-40',
-            orderType === t ? 'border-accent bg-accent text-accent-fg' : 'border-line bg-surface hover:bg-surface-2',
+            'min-h-[42px] whitespace-nowrap rounded-full border-[1.5px] px-3.5 text-[13.5px] font-semibold transition-colors duration-150 disabled:opacity-40',
+            orderType === t ? 'border-accent bg-accent text-accent-fg' : 'border-line bg-surface hover:border-muted',
           )}
         >
           {TYPE_LABEL[t]}
@@ -198,7 +216,7 @@ function Cart({ onPay, onLoyalty, onPickTable, onPreorder, onDelivery }: { onPay
   };
 
   const title = quick
-    ? 'Đơn mới · Quầy'
+    ? 'Đơn mới · Bán nhanh'
     : orderType === 'table'
       ? tableSel
         ? tableSel.order_id
@@ -206,21 +224,14 @@ function Cart({ onPay, onLoyalty, onPickTable, onPreorder, onDelivery }: { onPay
           : `Mở bàn · Bàn ${tableSel.name}`
         : 'Mở bàn'
       : orderType === 'preorder'
-        ? 'Đơn hẹn'
-        : `Giao hàng · ${source}`;
+        ? 'Đơn mới · Đặt trước'
+        : `Đơn mới · Giao hàng · ${source}`;
 
   return (
     <aside className="sticky top-[72px] flex max-h-[calc(100vh-100px)] flex-col rounded border border-line bg-surface max-[699px]:static max-[699px]:max-h-none">
       <div className="flex flex-col gap-2 border-b border-line px-3 py-2.5">
-        <OrderTypePills />
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex min-h-[36px] items-center justify-between gap-2">
           <div className="font-display text-md font-bold">{title}</div>
-          {quick ? (
-            <label className="flex min-h-[42px] cursor-pointer items-center gap-2 font-semibold">
-              <input type="checkbox" className="h-5 w-5 accent-[var(--accent)]" checked={isDineIn} onChange={(e) => (usePos.setState({ isDineIn: e.target.checked }), sendCartMirror())} />
-              Ăn tại chỗ
-            </label>
-          ) : null}
           {orderType === 'table' && tableSel && !tableSel.order_id ? (
             <Button variant="ghost" onClick={onPickTable}>Đổi bàn</Button>
           ) : null}
@@ -228,6 +239,14 @@ function Cart({ onPay, onLoyalty, onPickTable, onPreorder, onDelivery }: { onPay
             <Button variant="ghost" onClick={() => (usePos.setState({ tableSel: null }), sendCartMirror())}>Bỏ chọn bàn</Button>
           ) : null}
         </div>
+        <span className="text-label font-semibold uppercase text-muted">Loại đơn</span>
+        <OrderTypePills />
+        {quick ? (
+          <label className="flex cursor-pointer items-center gap-1.5 text-sm text-muted">
+            <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={isDineIn} onChange={(e) => (usePos.setState({ isDineIn: e.target.checked }), sendCartMirror())} />
+            Ăn tại chỗ <span>(trả trước, tự đến quầy nhận)</span>
+          </label>
+        ) : null}
         {orderType === 'delivery' ? (
           <Seg
             value={source}
@@ -298,10 +317,6 @@ function Cart({ onPay, onLoyalty, onPickTable, onPreorder, onDelivery }: { onPay
             <span>-{formatMoney(totals.points_discount)}</span>
           </div>
         ) : null}
-        <div className="flex items-baseline justify-between">
-          <span className="font-semibold">{orderType === 'table' ? 'Tạm tính bàn' : 'Thành tiền'}</span>
-          <span className="font-display text-xl font-bold">{formatVnd(totals.total)}</span>
-        </div>
         {quick ? (
           <button type="button" onClick={onLoyalty} className="flex min-h-[44px] items-center justify-between rounded-btn border border-dashed border-line px-3 text-left hover:bg-surface-2">
             {customer ? (
@@ -325,6 +340,10 @@ function Cart({ onPay, onLoyalty, onPickTable, onPreorder, onDelivery }: { onPay
             )}
           </button>
         ) : null}
+        <div className="flex items-baseline justify-between font-display text-[20px] font-bold">
+          <span>Tổng</span>
+          <span>{formatVnd(totals.total)}</span>
+        </div>
         {quick && customer && !online ? <InfoBox tone="warn">Mất mạng: vẫn cộng điểm sau, nhưng chưa đổi điểm được.</InfoBox> : null}
         {quick && !shift && online ? <InfoBox tone="warn">Chưa mở ca — mở ca ở tab "Ca của tôi" để thu tiền.</InfoBox> : null}
         {orderType === 'table' ? <InfoBox tone="neutral">Gửi bếp, chưa thu tiền. KM / tích điểm áp khi thanh toán bàn.</InfoBox> : null}
@@ -332,36 +351,37 @@ function Cart({ onPay, onLoyalty, onPickTable, onPreorder, onDelivery }: { onPay
         {peak && orderType === 'table' && !tableSel?.order_id ? <InfoBox tone="warn">Giờ cao điểm: không mở bàn trả sau — ưu tiên bán trả trước.</InfoBox> : null}
         {peak && orderType === 'delivery' ? <InfoBox tone="warn">Giờ cao điểm: để đơn Grab/Shopee lại, nhập khi vãn khách.</InfoBox> : null}
         {!quick && !online ? <InfoBox tone="warn">Mất mạng: chỉ bán tại quầy.</InfoBox> : null}
-        {quick ? (
-          <Button variant="primary" size="lg" block disabled={!lines.length || (!shift && online)} onClick={onPay} className="text-lg">
-            THU TIỀN {lines.length ? formatVnd(totals.total) : ''}
-          </Button>
-        ) : null}
-        {orderType === 'table' ? (
-          tableSel ? (
-            <Button variant="primary" size="lg" block disabled={!lines.length || !online || busy} onClick={sendTable} className="text-lg">
-              {busy ? 'Đang gửi…' : `GỬI BẾP · Bàn ${tableSel.name}`}
-            </Button>
-          ) : (
-            <Button variant="primary" size="lg" block disabled={!online} onClick={onPickTable} className="text-lg">
-              CHỌN BÀN
-            </Button>
-          )
-        ) : null}
-        {orderType === 'preorder' ? (
-          <Button variant="primary" size="lg" block disabled={!lines.length || !online} onClick={onPreorder} className="text-lg">
-            TẠO ĐƠN HẸN {lines.length ? formatVnd(totals.total) : ''}
-          </Button>
-        ) : null}
-        {orderType === 'delivery' ? (
-          <Button variant="primary" size="lg" block disabled={!lines.length || !online} onClick={onDelivery} className="text-lg">
-            TẠO ĐƠN {source} {lines.length ? formatVnd(totals.total) : ''}
-          </Button>
-        ) : null}
-        <div className="flex justify-end">
-          <Button variant="danger" size="sm" disabled={!lines.length} onClick={clearOrder}>
+        {/* CMP-P-12: hàng nút cuối chia đôi — [Xóa đơn] (viền, chữ đỏ) · [hành động chính] (primary). */}
+        <div className="grid grid-cols-2 gap-2">
+          <Button variant="danger" size="lg" disabled={!lines.length} onClick={clearOrder}>
             Xóa đơn
           </Button>
+          {quick ? (
+            <Button variant="primary" size="lg" disabled={!lines.length || (!shift && online)} onClick={onPay}>
+              Thanh toán
+            </Button>
+          ) : null}
+          {orderType === 'table' ? (
+            tableSel ? (
+              <Button variant="primary" size="lg" disabled={!lines.length || !online || busy} onClick={sendTable}>
+                {busy ? 'Đang gửi…' : `Gửi bếp · Bàn ${tableSel.name}`}
+              </Button>
+            ) : (
+              <Button variant="primary" size="lg" disabled={!online} onClick={onPickTable}>
+                Chọn bàn
+              </Button>
+            )
+          ) : null}
+          {orderType === 'preorder' ? (
+            <Button variant="primary" size="lg" disabled={!lines.length || !online} onClick={onPreorder}>
+              Tạo đơn hẹn
+            </Button>
+          ) : null}
+          {orderType === 'delivery' ? (
+            <Button variant="primary" size="lg" disabled={!lines.length || !online} onClick={onDelivery}>
+              Tạo đơn {source}
+            </Button>
+          ) : null}
         </div>
       </div>
     </aside>

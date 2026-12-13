@@ -92,10 +92,13 @@ export function usePhotoUrl(key: string | null | undefined): { url: string | nul
   return state;
 }
 
+/** Cỡ mặc định: ảnh thu nhỏ, không bao giờ giãn tràn khung (ảnh nhỏ bị Tailwind kéo theo chiều ngang). */
+const PHOTO_THUMB = 'block max-h-40 w-auto max-w-full rounded border border-line object-contain';
+
 /** <img> cho ảnh chứng từ có xác thực. */
-export function Photo({ photoKey, alt = 'Ảnh chứng từ', ...rest }: { photoKey: string | null | undefined } & ImgHTMLAttributes<HTMLImageElement>) {
+export function Photo({ photoKey, alt = 'Ảnh chứng từ', className = PHOTO_THUMB, ...rest }: { photoKey: string | null | undefined } & ImgHTMLAttributes<HTMLImageElement>) {
   const { url, error } = usePhotoUrl(photoKey);
   if (!photoKey) return null;
   if (!url) return createElement('span', { className: 'text-sm text-muted' }, error ?? 'Đang tải ảnh…');
-  return createElement('img', { src: url, alt, ...rest });
+  return createElement('img', { src: url, alt, className, ...rest });
 }

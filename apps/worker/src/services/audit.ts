@@ -63,6 +63,13 @@ export const AuditType = {
   APPROVE: 'auth.approve',
   DEVICE_PAIR: 'device.pair',
   DEVICE_REVOKE: 'device.revoke',
+  /** Đối chiếu của chủ / Tổng quan (management-panel.md): so đơn app, mua thử, xử lý thẻ phát hiện. */
+  APP_CHECK: 'owner.app_check',
+  MYSTERY: 'fraud.mystery',
+  FINDING_DONE: 'owner.finding_done',
+  FINDING_REOPEN: 'owner.finding_reopen',
+  /** Kho › Danh mục & ngưỡng: thêm / sửa / ngưng mặt hàng thành phẩm. */
+  PRODUCT_EDIT: 'stock.product',
 } as const;
 
 export interface AuditInput {

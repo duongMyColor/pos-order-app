@@ -22,10 +22,13 @@ export function isWeakPin(pin: string): boolean {
 // ---------- Auth ----------
 export const PairRequest = z.object({ code: z.string().regex(/^\d{6}$/), name: z.string().min(1).max(60) });
 export const PairingCodeRequest = z.object({
-  kind: z.enum(['pos', 'display', 'manage', 'print_bridge']),
+  /** Quản lý không ghép thiết bị (SEC-04). */
+  kind: z.enum(['pos', 'display', 'print_bridge']),
   name: z.string().min(1).max(60),
 });
 export const PinLoginRequest = z.object({ staff_id: id, pin: pinSchema });
+/** EP-02a (SEC-04): Quản lý đăng nhập chỉ bằng PIN, không cần thiết bị đã ghép. */
+export const ManagePinRequest = z.object({ pin: pinSchema });
 export const ApproveRequest = z.object({
   pin: pinSchema,
   action: z.string().min(1).max(40),

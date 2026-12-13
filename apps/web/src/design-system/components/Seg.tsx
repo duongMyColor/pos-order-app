@@ -30,7 +30,7 @@ export function Chip({ active, children, onClick }: { active: boolean; children:
       type="button"
       aria-pressed={active}
       onClick={onClick}
-      className={clsx('h-9 whitespace-nowrap rounded-full border px-4 font-semibold transition-colors duration-150', active ? 'border-fg bg-fg text-bg' : 'border-line bg-surface text-fg hover:bg-surface-2')}
+      className={clsx('inline-flex min-h-[36px] flex-none items-center whitespace-nowrap rounded-full border px-3 py-1.5 font-medium transition-colors duration-150', active ? 'border-fg bg-fg text-bg' : 'border-line bg-surface text-fg hover:border-muted')}
     >
       {children}
     </button>

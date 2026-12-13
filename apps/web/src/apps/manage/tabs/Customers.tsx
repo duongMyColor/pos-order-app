@@ -8,6 +8,8 @@ import { useEffect, useState } from 'react';
 import { formatDateTime, formatPermille, formatVnd } from '@pos/shared';
 import { Button, EmptyState, Input, Modal, Pill, Seg, Tabs } from '../../../design-system/components';
 import { api } from '../../../shared/api';
+import { Panel } from '../sections/Panel';
+import { StatCard, Tbl, Td, Th } from '../sections/config/table';
 import { Section } from './form';
 import { KpiCard } from './ui';
 
@@ -43,14 +45,33 @@ interface Report {
   birthdays_this_month: Cust[];
 }
 
+/** Thẻ "Khách hàng & tích điểm" (ui/management-panel.md › Cài đặt mục 5). */
 export default function Customers() {
   const [tab, setTab] = useState<'list' | 'report'>('list');
   const [open, setOpen] = useState<Cust | null>(null);
   return (
-    <div className="flex flex-col gap-4">
-      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'list', label: 'Thành viên' }, { value: 'report', label: 'Báo cáo & VIP' }]} />
+    <Panel
+      title="Khách hàng & tích điểm"
+      action={<Seg value={tab} onChange={setTab} options={[{ value: 'list', label: 'Thành viên' }, { value: 'report', label: 'Báo cáo & VIP' }]} />}
+    >
+      <Stats />
       {tab === 'list' ? <List onOpen={setOpen} /> : <ReportView onOpen={setOpen} />}
       {open ? <History cust={open} onClose={() => setOpen(null)} /> : null}
+    </Panel>
+  );
+}
+
+/** 4 thẻ số như prototype: Thành viên · TB lần mua · Điểm đã tích · Điểm đã dùng. */
+function Stats() {
+  const q = useQuery({ queryKey: ['customers-stats'], queryFn: () => api<{ members: number; avg_visits: number; points_earned: number; points_used: number }>('GET', '/customers/stats') });
+  const d = q.data;
+  const num = (v: number | undefined) => (v == null ? '…' : v.toLocaleString('vi-VN'));
+  return (
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2.5">
+      <StatCard value={num(d?.members)} label="Thành viên" />
+      <StatCard value={d ? d.avg_visits.toLocaleString('vi-VN', { maximumFractionDigits: 1 }) : '…'} label="TB lần mua" />
+      <StatCard value={num(d?.points_earned)} label="Điểm đã tích" />
+      <StatCard value={num(d?.points_used)} label="Điểm đã dùng" />
     </div>
   );
 }
@@ -76,6 +97,12 @@ function CustRow({ c, onOpen, rank }: { c: Cust; onOpen: (c: Cust) => void; rank
   );
 }
 
+const ago = (iso: string | null) => {
+  if (!iso) return '—';
+  const d = Math.floor((Date.now() - Date.parse(iso)) / 86_400_000);
+  return d <= 0 ? 'Hôm nay' : `${d} ngày`;
+};
+
 function List({ onOpen }: { onOpen: (c: Cust) => void }) {
   const [text, setText] = useState('');
   const [query, setQuery] = useState('');
@@ -89,20 +116,41 @@ function List({ onOpen }: { onOpen: (c: Cust) => void }) {
     queryFn: () => api<{ items: Cust[]; next_offset: number | null }>('GET', `/customers/search?q=${encodeURIComponent(query)}&offset=${offset}`),
   });
   return (
-    <Section title="Thành viên">
+    <div className="flex flex-col gap-2">
       <Input type="search" placeholder="Tìm SĐT hoặc tên (không dấu được)" value={text} onChange={(e) => setText(e.target.value)} />
       {q.isLoading ? <EmptyState>Đang tải…</EmptyState> : null}
       {q.data && !q.data.items.length ? <EmptyState>Không tìm thấy khách</EmptyState> : null}
       {q.data?.items.length ? (
-        <div className="flex flex-col divide-y divide-line rounded border border-line bg-surface">
-          {q.data.items.map((c) => <CustRow key={c.id} c={c} onOpen={onOpen} />)}
+        <Tbl minWidth={600}>
+          <thead>
+            <tr>
+              <Th>Khách</Th>
+              <Th>SĐT</Th>
+              <Th r>Điểm khả dụng</Th>
+              <Th r>Lần mua</Th>
+              <Th>Lần cuối</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {q.data.items.map((c) => (
+              <tr key={c.id} className="cursor-pointer hover:bg-surface-2" onClick={() => onOpen(c)}>
+                <Td><b>{c.name || 'Khách'}</b></Td>
+                <Td className="text-muted">{c.phone}</Td>
+                <Td r>{c.available_points}</Td>
+                <Td r>{c.visits}</Td>
+                <Td className="text-muted">{ago(c.last_visit)}</Td>
+              </tr>
+            ))}
+          </tbody>
+        </Tbl>
+      ) : null}
+      {offset || q.data?.next_offset != null ? (
+        <div className="flex justify-between">
+          <Button size="sm" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 50))}>← Trước</Button>
+          <Button size="sm" disabled={q.data?.next_offset == null} onClick={() => q.data?.next_offset != null && setOffset(q.data.next_offset)}>Sau →</Button>
         </div>
       ) : null}
-      <div className="flex justify-between">
-        <Button size="sm" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 50))}>← Trước</Button>
-        <Button size="sm" disabled={q.data?.next_offset == null} onClick={() => q.data?.next_offset != null && setOffset(q.data.next_offset)}>Sau →</Button>
-      </div>
-    </Section>
+    </div>
   );
 }
 

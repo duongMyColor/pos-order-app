@@ -1,6 +1,7 @@
 # Data Model — Entities
 
 > Status: Draft | Priority: P0 | Depends on: DESIGN.md
+> 13/12/2026 — Chủ dự án duyệt làm giống prototype: thêm `Store.cash_diff_limit`, `MenuItem.deleted_at`, `FinishedProduct.sold_out_at`, `Order.app_check/app_checked_by/app_checked_at`, `BookEntry.ref_type = shift_comp`, bảng MysteryBuy, FindingResolution.
 
 ## Quy ước kiểu dữ liệu
 
@@ -42,6 +43,7 @@ Mọi bảng nghiệp vụ có thêm `store_id`, `created_at`, `updated_at` ([DB
 | opening_cash | int? | Số dư đầu quỹ tiền mặt (ngày bắt đầu dùng sổ) |
 | opening_bank | int? | Số dư đầu quỹ ngân hàng |
 | books_start | date? | Ngày bắt đầu dùng sổ |
+| cash_diff_limit | int | Mức lệch két chấp nhận khi chốt ca (mặc định 20.000₫, chỉ Chủ đổi ở Cài đặt › Hạn mức) — [shift-cashier.md](../features/shift-cashier.md) |
 
 ### Area (Khu vực bàn)
 | Field | Type | Mô tả |
@@ -134,6 +136,7 @@ Mọi bảng nghiệp vụ có thêm `store_id`, `created_at`, `updated_at` ([DB
 | stock_id | string? | FK → FinishedProduct (nếu trừ kho thịt) |
 | available | bool | Đang bán |
 | image | string? | Ảnh món |
+| deleted_at | timestamp? | Xóa mềm (Cài đặt › Menu & giá › Xóa); hóa đơn cũ vẫn giữ tên món |
 
 ### MenuItemUnit (Đơn vị bán)
 | Field | Type | Mô tả |
@@ -198,6 +201,7 @@ Mọi bảng nghiệp vụ có thêm `store_id`, `created_at`, `updated_at` ([DB
 | shrink | int | Hao hụt (cân thực - máy tính), gram |
 | keep | bool | Giữ sang ngày mai |
 | off | bool | Đã tắt bán (hết món) |
+| sold_out_at | timestamp? | Giờ bán hết gần nhất (cột "Hết hàng lúc" ở Kho) |
 
 ### StockMove (Biến động kho)
 | Field | Type | Mô tả |
@@ -400,6 +404,9 @@ Không dùng trong bản này ([ingredients.md](../features/ingredients.md)).
 | phone | string? | SĐT |
 | address | string? | Địa chỉ giao |
 | app_code | string? | Mã đơn trên app (bắt buộc nếu Grab/Shopee) |
+| app_check | enum? | Chủ so đơn với app: ok (Có trên app) / missing (Không có) / null (chưa so) — [fraud-detection.md](../features/fraud-detection.md) |
+| app_checked_by | FK → Staff? | Người so |
+| app_checked_at | timestamp? | Giờ so |
 | pickup_at | timestamp? | Giờ hẹn lấy |
 | deposit | int? | Tiền cọc |
 | deposit_method | enum? | cash / qr |
@@ -545,6 +552,33 @@ expected = opening_cash + cash_revenue + cash_deposits - cash_expenses
 
 **Quy tắc:** Nhật ký chỉ ghi thêm, không ai sửa hoặc xóa được, kể cả chủ.
 
+### MysteryBuy (Mua thử bí mật)
+| Field | Type | Mô tả |
+|-------|------|-------|
+| id | UUIDv7 | PK |
+| business_date | date | Ngày kinh doanh |
+| buy_time | string | Giờ mua (HH:mm) |
+| amount | int | Số tiền đã trả |
+| note | string? | Ghi chú của chủ |
+| order_code | string? | Đơn khớp (±10 phút, lệch ≤ 1.000đ); null = không thấy đơn |
+| cashier_name | string? | NV order của đơn khớp |
+| staff_id | FK → Staff | Người ghi (Chủ) |
+
+### FindingResolution (Kết quả xử lý thẻ phát hiện)
+| Field | Type | Mô tả |
+|-------|------|-------|
+| id | UUIDv7 | PK |
+| business_date | date | Ngày của thẻ |
+| finding_id | string | Mã thẻ phát hiện (tình huống / `app:` / `mt:`) |
+| title | string | Tiêu đề thẻ lúc xử lý |
+| result | enum | ok (Không sao) / bad (Có sai phạm) |
+| note | string | Ghi chú (≥ 3 ký tự) |
+| who | string? | Người liên quan |
+| money | int? | Số tiền ước tính của thẻ |
+| staff_id | FK → Staff | Người xử lý |
+| reopened_at | timestamp? | Mở lại lúc |
+| reopened_by | FK → Staff? | Người mở lại |
+
 ## 12. Sổ sách
 
 ### FixedCost (Chi phí cố định hàng tháng)
@@ -585,11 +619,13 @@ Doanh thu bán hàng
 | source | enum | manual / adj (điều chỉnh) / transfer (chuyển quỹ) / auto_saved (dòng máy ghi cần lưu: `appve`, `trano`, `taisan`, `chenhquy`, `boithuong`) |
 | period | string? | Tháng của chi phí `YYYY-MM` (lương, mặt bằng, điện nước) |
 | pair_id | string? | Cặp chuyển quỹ (1 chi + 1 thu) |
-| ref_type | string? | Gốc: `raw_buy`, `ingredient_purchase`, `asset`, `shift`, `app_settle` |
+| ref_type | string? | Gốc: `raw_buy`, `ingredient_purchase`, `asset`, `shift`, `app_settle`, `shift_comp` (NV bồi thường dòng thiếu quỹ của ca, `ref_id` = ca; mỗi ca 1 lần) |
 | ref_id | string? | Id gốc |
 | staff_id | FK → Staff | Người ghi |
 | edited | bool | Đã sửa (ngày chưa khóa) |
 | deleted | bool | Đã xóa (ngày chưa khóa) |
+
+Mốc "✓ Danh sách đã đủ" của mục Tài sản (Thiết lập lần đầu) không có bảng riêng — là 1 dòng AuditLog (`books.edit`, `assets_ok`).
 
 Dòng **auto** còn lại (`ban`, `coc`, `phiapp`, `hoantien`, `nguyenlieu`, `vanhanh`) **tính trực tiếp** từ Order, Payment, Expense, IngredientPurchase, RawBuy — không lưu 2 lần.
 

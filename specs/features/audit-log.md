@@ -1,6 +1,7 @@
 # Nhật ký kiểm soát (Audit Log)
 
 > Status: Draft | Priority: P0 | Depends on: auth-permissions.md
+> 13/12/2026 — Chủ dự án duyệt làm giống prototype: thêm sự kiện `owner.app_check`, `fraud.mystery`, `owner.finding_done`, `owner.finding_reopen`, `stock.product`, xóa món, `books.edit` (`assets_ok`).
 
 ## Nguyên tắc
 
@@ -31,6 +32,7 @@
 - Chốt kho cuối ngày + chênh lệch
 - Mua thịt sống + ảnh phiếu giao
 - Đếm tủ lạnh thịt sống
+- Thêm / sửa / ngưng / bán lại mặt hàng kho (`stock.product`)
 
 ### Tài chính
 - Tạo phiếu chi
@@ -38,11 +40,19 @@
 - Chốt ca + số lệch két
 - Nộp tiền chủ
 - Chủ xác nhận nhận tiền
+- Sổ sách: "✓ Danh sách đã đủ" mục Tài sản (`books.edit`, `assets_ok`)
+
+### Chủ kiểm tra ([fraud-detection.md](fraud-detection.md))
+- So đơn app: đánh dấu Có trên app / Không có (`owner.app_check`)
+- Mua thử bí mật: giờ, số tiền, ghi chú, đơn khớp (`fraud.mystery`)
+- Đã xử lý thẻ phát hiện: Không sao / Có sai phạm + ghi chú (`owner.finding_done`)
+- Mở lại thẻ đã xử lý (`owner.finding_reopen`)
 
 ### Hệ thống
 - Đăng nhập / đăng xuất
 - Đăng nhập sai PIN
 - Thay đổi giá menu (chủ)
+- Xóa món (xóa mềm, có lý do)
 - Thay đổi phân quyền (chủ)
 - Tạo / khóa tài khoản NV
 - Tạo / sửa / tắt khuyến mãi
@@ -88,7 +98,7 @@
 
 Hệ thống tự phát hiện và báo chủ:
 - Hủy đơn > 3 lần/ngày/NV
-- Lệch két > 20.000₫
+- Lệch két > mức lệch két chấp nhận (mặc định 20.000₫)
 - Lệch kho > ngưỡng (xem inventory.md)
 - Đăng nhập sai > 5 lần liên tiếp
 - Tích điểm SĐT nhân viên

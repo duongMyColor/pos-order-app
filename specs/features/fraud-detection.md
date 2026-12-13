@@ -1,6 +1,7 @@
 # Phát hiện gian lận
 
 > Status: Draft | Priority: P0 | Depends on: audit-log.md, auth-permissions.md
+> 13/12/2026 — Chủ dự án duyệt làm giống prototype: Việc chủ cần làm lưu kết quả trên server (đơn app Có / Không có, mua thử + ghi chú); phát hiện từ đơn app / mua thử tính vào tình huống 1; mỗi tình huống có tiền ước tính; Đã xử lý / Mở lại ghi nhật ký.
 
 ## Nguyên tắc
 
@@ -64,7 +65,7 @@ Máy tự quét dữ liệu và tạo "phát hiện" (finding) + "lưu ý" (noti
 ### A. Gian lận tiền mặt
 
 #### 1. Bán không ghi hóa đơn
-- **Phát hiện:** Thịt quay hết nhanh hơn doanh thu. Chênh lệch kho lớn
+- **Phát hiện:** Thịt quay hết nhanh hơn doanh thu. Chênh lệch kho lớn. Đơn app chủ báo "Không có" trên app (`app:`), mua thử không thấy đơn khớp (`mt:`)
 - **Phòng:** Mọi thịt chặt phải có đơn. Khách thấy màn hình (Customer Display)
 
 #### 2. Ghi sai số tiền
@@ -77,7 +78,7 @@ Máy tự quét dữ liệu và tạo "phát hiện" (finding) + "lưu ý" (noti
 
 #### 4. Thối dư cho khách quen (chia nhau)
 - **Phát hiện:** Két thiếu cuối ca
-- **Phòng:** Đối soát két mỗi ca. Lệch > 20k báo chủ
+- **Phòng:** Đối soát két mỗi ca. Lệch > mức lệch két chấp nhận (mặc định 20k) báo chủ
 
 #### 5. Không nộp hết tiền cuối ca
 - **Phát hiện:** Két phải có = máy tính tự động. So với số đếm
@@ -165,18 +166,20 @@ Máy tự quét dữ liệu và tạo "phát hiện" (finding) + "lưu ý" (noti
 ## Mua thử bí mật (Mystery Shopping)
 
 Chủ tự test quy trình:
-1. Vào tab Gian lận > "Mua thử bí mật"
-2. Nhập: giờ mua (HH:MM) + số tiền đã trả
-3. Máy tìm đơn khớp trong ±10 phút so với giờ nhập
+1. Vào Quản lý › Tiền & Két › Đối chiếu của chủ › "Mua thử bí mật"
+2. Nhập: giờ mua (HH:MM) + số tiền đã trả + ghi chú (tùy chọn)
+3. Máy tìm đơn khớp trong ±10 phút so với giờ nhập, số tiền lệch ≤ 1.000đ
 4. Khớp = OK, NV ghi đơn đúng
-5. Không tìm thấy = NV có thể bán không ghi
+5. Không tìm thấy = NV có thể bán không ghi → thẻ Khẩn cấp ở Tổng quan (tình huống 1)
+
+Mỗi lần mua thử **lưu trên server** (kèm ghi chú, đơn khớp, NV order), ghi nhật ký `fraud.mystery`. Thẻ hiện "Đã mua thử N lần, M lần có đơn" + 5 kết quả gần nhất.
 
 ## Việc chủ cần làm (fcTasks)
 
 Hệ thống tạo task cho chủ:
 1. **Xác nhận cọc QR**: Đơn hẹn cọc QR → chủ kiểm tra ngân hàng → xác nhận
-2. **Xác nhận đơn app**: Đơn Grab/Shopee → chủ đối chiếu với app → xác nhận
-3. **Mua thử**: Nhắc chủ làm mua thử bí mật định kỳ
+2. **Xác nhận đơn app**: Đơn Grab/Shopee hôm nay + hôm qua chưa so → chủ đối chiếu với app → đánh dấu **Có trên app** / **Không có** (lưu server: `Order.app_check`, ghi nhật ký `owner.app_check`). Không có → thẻ Khẩn cấp ở Tổng quan (tình huống 1)
+3. **Mua thử**: Nhắc chủ làm mua thử bí mật định kỳ; kết quả lưu server (mục trên)
 
 ## Kiểm tra sức khỏe quán (Owner Health Check)
 
@@ -190,10 +193,14 @@ Tab Tổng quan hiện "Hôm nay quán có ổn không?" với 6 chỉ số:
 
 Mỗi chỉ số hiện: OK (xanh) / Cần xem (vàng) / Có vấn đề (đỏ)
 
+**Cách hiển thị (từ 13/12/2026, theo prototype):** chỉ số và tình huống (24 tình huống bên dưới) ở mức **Có vấn đề** hiện thành thẻ **Khẩn cấp**, mức **Cần xem** thành thẻ **Nên xem**. Mỗi thẻ có: nhóm (Tiền / Thịt / Người), số tiền ước tính (mỗi tình huống đều có ước tính tiền), tiêu đề, **Vì sao** (dấu hiệu), **Nên làm** (cách kiểm tra), nút [Xem chỗ gốc →] và [Đã xử lý]. [Đã xử lý] → chủ chọn kết quả Không sao / Có sai phạm + ghi chú (≥ 3 ký tự), lưu server (FindingResolution), ghi nhật ký `owner.finding_done`; thẻ đã xử lý vào danh sách "Đã xử lý", [Mở lại] → ghi nhật ký `owner.finding_reopen`. Xem [ui/management-panel.md › Tổng quan](../ui/management-panel.md).
+
 ## Dashboard Gian lận (chỉ Chủ)
 
+Nằm cuối **Quản lý › Tổng quan** của Chủ (khối "Chi tiết 24 tình huống gian lận", thu gọn mặc định). Tab "Gian lận" ở nhóm Tài liệu là trang hướng dẫn tĩnh ([ui/docs.md](../ui/docs.md)).
+
 ### Cảnh báo tự động:
-- 🔴 Lệch két > 20.000₫
+- 🔴 Lệch két > mức lệch két chấp nhận (mặc định 20.000₫)
 - 🔴 Lệch kho > ngưỡng
 - 🔴 Tự duyệt cho mình (self-approval)
 - 🔴 Hàng bỏ + hoàn tiền mặt

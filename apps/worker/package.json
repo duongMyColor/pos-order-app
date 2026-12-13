@@ -16,7 +16,8 @@
     "cf:deploy": "dotenv -e ../../.env -- wrangler deploy",
     "cf:deploy:staging": "dotenv -e ../../.env -- wrangler deploy --env staging",
     "db:gen-seed": "tsx scripts/gen-seed.ts",
-    "pair:code": "tsx scripts/pairing-code.ts"
+    "pair:code": "tsx scripts/pairing-code.ts",
+    "db:demo": "tsx scripts/demo-data.ts"
   },
   "dependencies": {
     "@hono/zod-validator": "^0.5.0",

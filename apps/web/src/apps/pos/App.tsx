@@ -146,38 +146,43 @@ function Main() {
   const canSell = s.session!.staff.base === 'owner' || s.session!.permissions['pos.sell'] === true;
   return (
     <div className="min-h-screen">
+      {/* Header (ui/pos-screen.md v0.2): logo QQ + tên quán · máy in · ca · "Tên · Đổi người" · ⚙. */}
       <header className="sticky top-0 z-20 flex min-h-[56px] flex-wrap items-center gap-3 border-b border-line bg-surface px-4 py-2">
-        <div className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-btn bg-accent font-display font-bold text-accent-fg">Q</span>
-          <h1 className="m-0 text-lg font-bold max-[520px]:hidden">{s.catalog.store.name}</h1>
+        <div className="mr-auto flex items-center gap-2.5">
+          <span className="flex h-8 w-8 items-center justify-center rounded-btn bg-accent font-display font-bold text-accent-fg">QQ</span>
+          <h1 className="m-0 font-display text-[17px] font-bold max-[520px]:hidden">{s.catalog.store.name}</h1>
         </div>
-        <Tabs
-          value={tab}
-          onChange={setTab}
-          tabs={[
-            { value: 'sell', label: 'Bán mới' },
-            ...(canSell
-              ? [
-                  { value: 'preorders' as const, label: 'Đơn hẹn', count: preorderCount },
-                  { value: 'tables' as const, label: 'Bàn đang mở', count: openTables },
-                ]
-              : []),
-            { value: 'history', label: 'Hóa đơn đã thu' },
-            { value: 'shift', label: 'Ca của tôi' },
-          ]}
-        />
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {!s.online ? <Pill tone="danger">Mất mạng{s.outboxCount ? ` · ${s.outboxCount} chờ gửi` : ''}</Pill> : s.outboxCount ? <Pill tone="low">{s.outboxCount} chờ gửi</Pill> : null}
           {s.outboxFailed ? <Pill tone="danger">{s.outboxFailed} lỗi gửi</Pill> : null}
           {!s.bridgeOnline ? <Pill tone="low">Máy in chưa sẵn sàng</Pill> : null}
           {s.shift ? <Pill tone="stock">{s.shift.name}</Pill> : <Pill tone="low">Chưa mở ca</Pill>}
-          <span className="font-semibold">{s.session!.staff.name}</span>
           {s.session!.offline ? <Pill tone="low">Offline</Pill> : null}
-          <Button size="sm" onClick={() => void logout()}>Đổi người</Button>
+          <Button size="sm" onClick={() => void logout()}>
+            {s.session!.staff.name} · Đổi người
+          </Button>
           <Button size="sm" variant="ghost" aria-label="Cài đặt" onClick={() => setSettings(true)}>⚙</Button>
         </div>
       </header>
       <main className="p-4">
+        {/* Thanh màn hình (segmented, dưới header) — số (n) là badge đếm. */}
+        <div className="mb-4 w-fit max-w-full">
+          <Tabs
+            value={tab}
+            onChange={setTab}
+            tabs={[
+              { value: 'sell', label: 'Bán mới' },
+              ...(canSell
+                ? [
+                    { value: 'preorders' as const, label: 'Đơn hẹn', count: preorderCount },
+                    { value: 'tables' as const, label: 'Bàn đang mở', count: openTables },
+                  ]
+                : []),
+              { value: 'history', label: 'Hóa đơn đã thu' },
+              { value: 'shift', label: 'Ca của tôi' },
+            ]}
+          />
+        </div>
         {tab === 'sell' ? canSell ? <SellScreen sidebar={<ReadySidebar />} /> : <div className="p-8 text-center text-muted">Vai trò của bạn không bán hàng. Dùng ứng dụng Quản lý → Kho để nhập lò.</div> : null}
         {tab === 'preorders' || tab === 'tables' ? (
           <Suspense fallback={<div className="p-8 text-center text-muted">Đang tải…</div>}>

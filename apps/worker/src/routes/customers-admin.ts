@@ -61,6 +61,25 @@ customerAdminRoutes.get('/customers/search', GUARD, async (c) => {
   return c.json({ items: items.slice(0, limit).map(row), next_offset: more ? offset + limit : null });
 });
 
+/** Thẻ số ở Cài đặt › Khách hàng & tích điểm: số thành viên, lần mua trung bình, tổng điểm đã tích, tổng điểm đã dùng. */
+customerAdminRoutes.get('/customers/stats', GUARD, async (c) => {
+  const db = c.get('db');
+  const storeId = c.get('device').store_id;
+  const r = await db
+    .select({ n: sql<number>`count(*)`, visits: sql<number>`coalesce(sum(${s.customers.visits}), 0)`, earned: sql<number>`coalesce(sum(${s.customers.total_points}), 0)`, used: sql<number>`coalesce(sum(${s.customers.used_points}), 0)` })
+    .from(s.customers)
+    .where(eq(s.customers.store_id, storeId))
+    .get();
+  const members = Number(r?.n ?? 0);
+  return c.json({
+    members,
+    /** Lần mua trung bình mỗi thành viên (1 chữ số thập phân). */
+    avg_visits: members ? Math.round((Number(r?.visits ?? 0) * 10) / members) / 10 : 0,
+    points_earned: Number(r?.earned ?? 0),
+    points_used: Number(r?.used ?? 0),
+  });
+});
+
 /**
  * Báo cáo khách (customer-loyalty.md): tỷ lệ tích điểm, khách quay lại (mua lần 2+ trong kỳ), top 10 VIP,
  * điểm đã đổi (= chi phí KM thực tế), khách mới, sắp sinh nhật, lâu không mua. `?days=30`

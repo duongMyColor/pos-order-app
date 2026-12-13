@@ -7,7 +7,7 @@
  */
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { businessDate, LIMITS, maskPhone } from '@pos/shared';
+import { businessDate, LIMITS, maskPhone, startOfBusinessDay } from '@pos/shared';
 import type { AppEnv } from '../env';
 import type { DB } from '../db/client';
 import { iso, now } from '../lib/http';
@@ -31,6 +31,8 @@ interface Situation {
   detect: string;
   prevent: string;
   rows: Array<Record<string, unknown>>;
+  /** Số tiền liên quan ước tính (₫) — dòng "≈ X₫" trên thẻ Khẩn cấp / Nên xem. */
+  money: number;
 }
 
 const GROUPS: Record<Situation['group'], string> = {
@@ -46,7 +48,7 @@ const GROUPS: Record<Situation['group'], string> = {
 
 const worst = (...ls: Level[]): Level => (ls.includes('bad') ? 'bad' : ls.includes('warn') ? 'warn' : ls.includes('info') ? 'info' : 'ok');
 const n = (v: unknown) => Number(v ?? 0);
-/** Lệch két báo chủ (README Business Rules). */
+/** Lệch két báo chủ (README Business Rules): mặc định LIMITS.CASH_DIFF_ALERT, chủ đổi ở Cài đặt › Hạn mức (stores.cash_diff_limit). */
 const CASH_ALERT = LIMITS.CASH_DIFF_ALERT;
 /** Hao hụt: > 5% cần xem, > 10% có vấn đề (phần nghìn). */
 const SHRINK_WARN = LIMITS.SHRINK_WARN_PERMILLE;
@@ -89,7 +91,7 @@ const parse = (s: string | null) => {
 async function scan(db: DB, storeId: string, from: string, to: string) {
   const S = storeId;
   const histFrom = addDays(from, -60);
-  const [audits, shifts, counts, rawCounts, rawBuys, rawLosses, stockIns, discards, ingBuys, ingCounts, qrUnmatched, payDay, orderDay, mixes, expenses, expHist, points, pending, staffRows, rawMeats, products, ingredients] =
+  const [audits, shifts, counts, rawCounts, rawBuys, rawLosses, stockIns, discards, ingBuys, ingCounts, qrUnmatched, payDay, orderDay, mixes, expenses, expHist, points, pending, staffRows, rawMeats, products, ingredients, storeRow] =
     await Promise.all([
       db.all<AuditRow>(sql`SELECT * FROM audit_log WHERE store_id = ${S} AND business_date BETWEEN ${from} AND ${to} ORDER BY created_at DESC LIMIT 5000`),
       db.all<Record<string, any>>(sql`SELECT * FROM shifts WHERE store_id = ${S} AND business_date BETWEEN ${addDays(from, -14)} AND ${to} ORDER BY opened_at`),
@@ -135,10 +137,23 @@ async function scan(db: DB, storeId: string, from: string, to: string) {
       ),
       db.all<{ id: string; name: string }>(sql`SELECT id, name FROM staff WHERE store_id = ${S}`),
       db.all<{ id: string; name: string }>(sql`SELECT id, name FROM raw_meats WHERE store_id = ${S}`),
-      db.all<{ id: string; name: string }>(sql`SELECT id, name FROM finished_products WHERE store_id = ${S}`),
+      db.all<{ id: string; name: string; cost: number }>(sql`SELECT id, name, cost FROM finished_products WHERE store_id = ${S}`),
       db.all<{ id: string; name: string; unit: string }>(sql`SELECT id, name, unit FROM ingredients WHERE store_id = ${S}`),
+      db.all<{ v: number | null }>(sql`SELECT cash_diff_limit AS v FROM stores WHERE id = ${S}`),
     ]);
-  return { audits, shifts, counts, rawCounts, rawBuys, rawLosses, stockIns, discards, ingBuys, ingCounts, qrUnmatched, payDay, orderDay, mixes, expenses, expHist, points, pending: pending[0] ?? { n: 0, owner_n: 0 }, staffRows, rawMeats, products, ingredients };
+  // Đối chiếu của chủ: đơn app chủ báo "Không có trên app" + mua thử không có đơn khớp (trong kỳ).
+  const fromAt = startOfBusinessDay(from);
+  const toAt = startOfBusinessDay(addDays(to, 1));
+  const [appMissing, mysteryMiss] = await Promise.all([
+    db.all<Record<string, any>>(
+      sql`SELECT o.id, o.code, o.source, o.app_code, o.total, o.created_at, o.business_date, o.app_checked_at, s.name AS staff_name FROM orders o LEFT JOIN staff s ON s.id = o.staff_id
+          WHERE o.store_id = ${S} AND o.app_check = 'missing' AND o.app_checked_at >= ${fromAt} AND o.app_checked_at < ${toAt} ORDER BY o.app_checked_at DESC LIMIT 100`,
+    ),
+    db.all<Record<string, any>>(
+      sql`SELECT * FROM mystery_buys WHERE store_id = ${S} AND business_date BETWEEN ${from} AND ${to} AND order_code IS NULL ORDER BY created_at DESC LIMIT 100`,
+    ),
+  ]);
+  return { appMissing, mysteryMiss, audits, shifts, counts, rawCounts, rawBuys, rawLosses, stockIns, discards, ingBuys, ingCounts, qrUnmatched, payDay, orderDay, mixes, expenses, expHist, points, pending: pending[0] ?? { n: 0, owner_n: 0 }, staffRows, rawMeats, products, ingredients, cashLimit: storeRow[0]?.v ?? CASH_ALERT };
 }
 
 type Scan = Awaited<ReturnType<typeof scan>>;
@@ -146,6 +161,9 @@ type Scan = Awaited<ReturnType<typeof scan>>;
 function evaluate(d: Scan, from: string, to: string) {
   const staff = new Map(d.staffRows.map((x) => [x.id, x.name]));
   const prod = new Map(d.products.map((x) => [x.id, x.name]));
+  const costKg = new Map(d.products.map((x) => [x.id, n(x.cost)]));
+  const gramMoney = (pid: unknown, grams: unknown) => Math.round((Math.max(0, n(grams)) * (costKg.get(String(pid)) ?? 0)) / 1000);
+  const sum = <T,>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + (Number.isFinite(f(x)) ? f(x) : 0), 0);
   const raw = new Map(d.rawMeats.map((x) => [x.id, x.name]));
   const ing = new Map(d.ingredients.map((x) => [x.id, x.name]));
   const inPeriod = (day: string) => day >= from && day <= to;
@@ -203,7 +221,11 @@ function evaluate(d: Scan, from: string, to: string) {
   const countsIn = d.counts.filter((c) => inPeriod(c.business_date));
   const shrinkRows = countsIn
     .filter((c) => n(c.variance_pct) > SHRINK_WARN)
-    .map((c) => ({ day: c.business_date, product: prod.get(c.product_id) ?? c.product_id, variance_g: c.variance, pct: c.variance_pct, in_g: c.in_qty, note: c.note }));
+    .map((c) => ({ day: c.business_date, product: prod.get(c.product_id) ?? c.product_id, variance_g: c.variance, pct: c.variance_pct, in_g: c.in_qty, note: c.note, money: gramMoney(c.product_id, c.variance) }));
+  const shrinkMoney = sum(shrinkRows, (r) => r.money);
+  // Đối chiếu của chủ (management-panel.md › Tiền & Két mục 4): đơn app không có trên app, mua thử không có đơn.
+  const appMissRows = d.appMissing.map((o) => ({ day: o.business_date, at: iso(n(o.created_at)), order_code: o.code, source: o.source, amount: n(o.total), staff: o.staff_name, issue: 'Đơn app không có trên app' }));
+  const mysteryRows = d.mysteryMiss.map((m) => ({ day: m.business_date, time: m.buy_time, amount: n(m.amount), note: m.note, staff: m.cashier_name, issue: 'Mua thử không có đơn' }));
   // Hao hụt = 0% nhiều ngày liên tiếp (≥ 3 ngày có nhập lò) — đáng ngờ.
   const zeroRuns: Array<{ product: string; days: number }> = [];
   const byProd = new Map<string, Array<Record<string, any>>>();
@@ -279,14 +301,21 @@ function evaluate(d: Scan, from: string, to: string) {
     ([AuditType.PRICE_EDIT, AuditType.MENU_EDIT, AuditType.ROLE_EDIT, AuditType.PIN_RESET, AuditType.SETTINGS, AuditType.STOCK_EDIT, AuditType.STOCK_VOID, AuditType.BOOK_UNLOCK, AuditType.RAW_VOID, AuditType.ING_VOID] as string[]).includes(a.type),
   );
 
-  const S = (x: Omit<Situation, 'count'> & { count?: number }): Situation => ({ ...x, count: x.count ?? x.rows.length });
+  const S = (x: Omit<Situation, 'count' | 'money'> & { count?: number; money?: number }): Situation => ({ ...x, count: x.count ?? x.rows.length, money: Math.round(x.money ?? 0) });
 
   const situations: Situation[] = [
     S({
       no: '1', group: 'A', title: 'Bán không ghi hóa đơn', status: 'active',
-      level: shrinkRows.some((r) => n(r.pct) > SHRINK_BAD) ? 'bad' : shrinkRows.length ? 'warn' : 'ok',
-      summary: shrinkRows.length ? `${shrinkRows.length} lần chốt kho lệch > 5% (thịt hết nhanh hơn doanh thu)` : 'Kho thịt khớp doanh thu',
-      detect: 'Thịt quay hết nhanh hơn doanh thu. Chênh lệch kho lớn', prevent: 'Mọi thịt chặt phải có đơn. Khách thấy màn hình', rows: shrinkRows,
+      // Đơn app không có trên app / mua thử không có đơn: hiện riêng từng thẻ ở Tổng quan (owner_findings), ở đây chỉ đếm + liệt kê.
+      level: shrinkRows.some((r) => n(r.pct) > SHRINK_BAD) ? 'bad' : shrinkRows.length ? 'warn' : appMissRows.length || mysteryRows.length ? 'info' : 'ok',
+      count: shrinkRows.length + appMissRows.length + mysteryRows.length,
+      summary: [
+        shrinkRows.length ? `${shrinkRows.length} lần chốt kho lệch > 5% (thịt hết nhanh hơn doanh thu)` : 'Kho thịt khớp doanh thu',
+        appMissRows.length ? `${appMissRows.length} đơn app không có trên app` : '',
+        mysteryRows.length ? `${mysteryRows.length} lần mua thử không có đơn` : '',
+      ].filter(Boolean).join(' · '),
+      detect: 'Thịt quay hết nhanh hơn doanh thu. Chênh lệch kho lớn. Đơn ghi là đơn app nhưng không có trên app. Mua thử không có đơn', prevent: 'Mọi thịt chặt phải có đơn. Khách thấy màn hình. Chủ so đơn Grab/Shopee với app, mua thử bí mật',
+      rows: [...shrinkRows, ...appMissRows, ...mysteryRows], money: shrinkMoney,
     }),
     S({
       no: '2', group: 'A', title: 'Ghi sai số tiền', status: 'active',
@@ -297,16 +326,16 @@ function evaluate(d: Scan, from: string, to: string) {
     S({
       no: '3', group: 'A', title: 'Hủy hóa đơn sau thu tiền', status: 'active',
       level: selfApproved.some((a) => a.type === AuditType.BILL_VOID) ? 'bad' : voidHeavy.length || highVoidRate.length ? 'warn' : billVoids.length ? 'info' : 'ok',
-      count: billVoids.length,
+      count: billVoids.length, money: sum(billVoids, (a) => n(a.amount)),
       summary: `${billVoids.length} lần hủy HĐ${voidHeavy.length ? ` · ${voidHeavy.length} lần NV hủy > 3 HĐ/ngày` : ''}${highVoidRate.length ? ` · ${highVoidRate.length} ngày tỷ lệ hủy > 5%` : ''}`,
       detect: 'Nhật ký hủy HĐ. Tần suất hủy cao bất thường. Lệch két', prevent: 'Hủy HĐ đã thu cần PIN QL + chặn tự duyệt. Báo chủ realtime',
       rows: billVoids.map((a) => ({ ...auditPub(a), self_approved: a.approver_id != null && a.approver_id === a.staff_id })),
     }),
     S({
       no: '4', group: 'A', title: 'Thối dư cho khách quen (chia nhau)', status: 'active',
-      level: shortShifts.some((s) => -n(s.diff) > CASH_ALERT) ? 'bad' : shortShifts.length ? 'warn' : 'ok',
+      level: shortShifts.some((s) => -n(s.diff) > d.cashLimit) ? 'bad' : shortShifts.length ? 'warn' : 'ok',
       summary: shortShifts.length ? `${shortShifts.length} ca thiếu két, tổng ${shortShifts.reduce((a, s) => a + n(s.diff), 0)}₫` : 'Không ca nào thiếu két',
-      detect: 'Két thiếu cuối ca', prevent: 'Đối soát két mỗi ca. Lệch > 20k báo chủ', rows: shortShifts.map(shiftRow),
+      detect: 'Két thiếu cuối ca', prevent: 'Đối soát két mỗi ca. Lệch > 20k báo chủ', rows: shortShifts.map(shiftRow), money: sum(shortShifts, (s) => Math.abs(n(s.diff))),
     }),
     (() => {
       const mismatch = closedIn.filter((s) => s.staff_counted_cash != null && s.counted_cash != null && n(s.staff_counted_cash) !== n(s.counted_cash));
@@ -315,6 +344,7 @@ function evaluate(d: Scan, from: string, to: string) {
         no: '5', group: 'A', title: 'Không nộp hết tiền cuối ca', status: 'active',
         level: notRecv.length ? 'bad' : mismatch.length ? 'warn' : 'ok',
         count: mismatch.length + notRecv.length,
+        money: sum(notRecv, (s) => n(s.hand_over)) + sum(mismatch, (s) => Math.abs(n(s.staff_counted_cash) - n(s.counted_cash))),
         summary: `${mismatch.length} ca số NV đếm ≠ QL đếm · ${notRecv.length} ca nộp tiền quá 24h chưa xác nhận đã nhận`,
         detect: 'Két phải có = máy tính tự động. So với số đếm', prevent: 'NV đếm trước (không thấy số máy tính), QL đếm sau',
         rows: [...mismatch.map((s) => ({ ...shiftRow(s), issue: 'NV đếm ≠ QL đếm' })), ...notRecv.map((s) => ({ ...shiftRow(s), hand_over: s.hand_over, issue: 'Chưa xác nhận đã nhận tiền nộp' }))],
@@ -334,12 +364,13 @@ function evaluate(d: Scan, from: string, to: string) {
       count: shrinkRows.length + zeroRuns.length,
       summary: `${shrinkRows.filter((r) => n(r.pct) > SHRINK_BAD).length} lần hao hụt > 10% · ${zeroRuns.length} mặt hàng hao hụt 0% nhiều ngày (đáng ngờ)`,
       detect: 'Nhập lò − Bán − Bỏ ≠ Tồn. Hao hụt > 10%', prevent: 'Chốt kho cuối ngày bắt buộc. Ngưỡng chênh lệch cảnh báo',
-      rows: [...shrinkRows, ...zeroRuns.map((z) => ({ ...z, issue: 'Hao hụt 0% liên tiếp' }))],
+      rows: [...shrinkRows, ...zeroRuns.map((z) => ({ ...z, issue: 'Hao hụt 0% liên tiếp' }))], money: shrinkMoney,
     }),
     S({
       no: '8', group: 'B', title: 'Báo hỏng / bỏ khống', status: 'active',
       level: wasteCash.length ? 'bad' : heavyDiscard.length ? 'warn' : d.discards.length ? 'info' : 'ok',
       count: d.discards.length + wasteCash.length,
+      money: sum(d.discards, (x) => gramMoney(x.product_id, x.qty)) + sum(wasteCash, (a) => n(a.amount)),
       summary: `${d.discards.length} phiếu bỏ/hỏng · ${heavyDiscard.length} ngày báo hỏng > 2 lần · ${wasteCash.length} lần hàng bỏ + hoàn tiền mặt`,
       detect: 'Tần suất báo hỏng cao bất thường. Trend 7 ngày', prevent: 'Báo hỏng cần PIN QL duyệt. Hàng bỏ + hoàn tiền mặt → cần chủ duyệt',
       rows: [
@@ -374,7 +405,7 @@ function evaluate(d: Scan, from: string, to: string) {
     }),
     S({
       no: '13', group: 'D', title: 'Giả QR đã thanh toán', status: 'active',
-      level: d.qrUnmatched.length ? 'bad' : 'ok',
+      level: d.qrUnmatched.length ? 'bad' : 'ok', money: sum(d.qrUnmatched, (p) => n(p.amount)),
       summary: d.qrUnmatched.length ? `${d.qrUnmatched.length} khoản QR đã xác nhận nhưng chưa thấy tiền về ngân hàng` : 'Mọi QR đã khớp ngân hàng',
       detect: 'Webhook SePay đối soát: QR đã xác nhận mà 30 phút chưa có tiền khớp', prevent: 'NV bấm "Đã nhận đủ" (không nhận ảnh chụp)',
       rows: d.qrUnmatched.map((p) => ({ day: p.business_date, at: iso(n(p.created_at)), order_code: p.order_code, amount: p.amount, staff: nm(p.staff_id), qr_code: p.qr_code })),
@@ -410,14 +441,14 @@ function evaluate(d: Scan, from: string, to: string) {
     S({
       no: '18', group: 'F', title: 'Phiếu chi khống', status: 'active',
       level: noPhoto.length || expFrequent.length ? 'warn' : 'ok',
-      count: noPhoto.length + expFrequent.length,
+      count: noPhoto.length + expFrequent.length, money: sum(noPhoto, (x) => n(x.amount)),
       summary: `${noPhoto.length} phiếu chi không có ảnh hóa đơn · ${expFrequent.length} lần 1 người chi > 3 phiếu/ngày · ${overLimit.length} phiếu vượt hạn mức`,
       detect: 'Tần suất chi cao. Không có hóa đơn', prevent: 'Hạn mức chi/lần, /ngày. NV bắt buộc ảnh hóa đơn. QL duyệt chi lớn',
       rows: [...noPhoto.map((x) => ({ ...x, issue: 'Không có ảnh' })), ...expFrequent.map((x) => ({ ...x, issue: 'Chi nhiều lần/ngày' })), ...overLimit.map((x) => ({ ...x, issue: 'Vượt hạn mức' }))],
     }),
     S({
       no: '19', group: 'F', title: 'Chi cao hơn thực tế', status: 'active',
-      level: expHigh.length ? 'warn' : 'ok',
+      level: expHigh.length ? 'warn' : 'ok', money: sum(expHigh, (x) => n(x.amount) - n(x.avg)),
       summary: expHigh.length ? `${expHigh.length} khoản chi > 2 lần bình quân 30 ngày cùng danh mục` : 'Không có khoản chi bất thường',
       detect: 'So sánh giá với lịch sử', prevent: 'Ảnh hóa đơn. Chủ spot-check', rows: expHigh,
     }),
@@ -452,7 +483,7 @@ function evaluate(d: Scan, from: string, to: string) {
   // ---- Cảnh báo tự động (Dashboard Gian lận)
   const alerts: Array<{ level: 'bad' | 'warn'; title: string; count: number; ref: string }> = [];
   const push = (level: 'bad' | 'warn', title: string, count: number, ref: string) => count > 0 && alerts.push({ level, title, count, ref });
-  push('bad', 'Lệch két > 20.000₫', closedIn.filter((s) => Math.abs(n(s.diff)) > CASH_ALERT).length, '4');
+  push('bad', `Lệch két > ${d.cashLimit.toLocaleString('vi-VN')}₫`, closedIn.filter((s) => Math.abs(n(s.diff)) > d.cashLimit).length, '4');
   push('bad', 'Lệch kho > ngưỡng (hao hụt > 10%)', shrinkRows.filter((r) => n(r.pct) > SHRINK_BAD).length, '7');
   push('bad', 'Tự duyệt cho mình', selfApproved.length, '3');
   push('bad', 'Hàng bỏ + hoàn tiền mặt', wasteCash.length, '8');
@@ -492,7 +523,24 @@ function evaluate(d: Scan, from: string, to: string) {
     discards_by_day: trendDays.map((day) => (discByDay.get(day) ?? []).length),
   };
 
-  return { situations, alerts, notices, trends, shortShifts, shrinkRows, rawShort, billVoids, selfApproved, noPhoto, expHigh };
+  // ---- Thẻ phát hiện từng sự việc (Tổng quan của Chủ, theo prototype): đơn app không có thật, mua thử không có đơn.
+  const hm = (ms: number) => new Date(ms + 25_200_000).toISOString().slice(11, 16);
+  const ownerFindings = [
+    ...d.appMissing.map((o) => ({
+      id: `app:${o.code}`, level: 'bad' as const, group: 'A' as const, money: n(o.total), who: o.staff_name ?? '',
+      title: `Đơn ${o.source ?? 'app'} #${o.code} (${n(o.total).toLocaleString('vi-VN')}₫) không có trên app`,
+      why: 'Khách mua tại quầy trả tiền mặt nhưng bị ghi là đơn app để máy không đòi tiền vào két.',
+      todo: `Hỏi ${o.staff_name ?? 'người bán'} đơn này của ai. Xem camera lúc ${hm(n(o.created_at))}.`,
+    })),
+    ...d.mysteryMiss.map((m) => ({
+      id: `mt:${m.id}`, level: 'bad' as const, group: 'A' as const, money: n(m.amount), who: m.cashier_name ?? '',
+      title: `Mua thử lúc ${m.buy_time}, trả ${n(m.amount).toLocaleString('vi-VN')}₫: không có đơn nào trên máy`,
+      why: 'Khách đã trả tiền mà máy không có đơn là bán ngoài máy.',
+      todo: `Hỏi ${m.cashier_name || 'người đứng quầy'}. Xem camera lúc ${m.buy_time}.`,
+    })),
+  ];
+
+  return { situations, alerts, notices, trends, ownerFindings, shortShifts, shrinkRows, rawShort, billVoids, selfApproved, noPhoto, expHigh };
 }
 
 /** "Hôm nay quán có ổn không?" — 6 chỉ số (fraud-detection.md "Kiểm tra sức khỏe quán"). */
@@ -508,11 +556,12 @@ export async function healthCheck(db: DB, storeId: string, from: string, to: str
   const clears = d.audits.filter((a) => a.type === AuditType.CART_CLEAR).length;
   const voids = e.billVoids.length;
   const ownerPending = n(d.pending.owner_n);
-  const items: Array<{ key: string; label: string; level: Level; value: string; ref: string }> = [
+  const items: Array<{ key: string; label: string; level: Level; value: string; ref: string; money?: number }> = [
     {
       key: 'ket', label: 'Két tiền', ref: '4',
-      level: closedIn.some((s) => Math.abs(n(s.diff)) > CASH_ALERT) ? 'bad' : closedIn.some((s) => n(s.diff) !== 0) ? 'warn' : 'ok',
+      level: closedIn.some((s) => Math.abs(n(s.diff)) > d.cashLimit) ? 'bad' : closedIn.some((s) => n(s.diff) !== 0) ? 'warn' : 'ok',
       value: closedIn.length ? `Lệch ${cashDiff.toLocaleString('vi-VN')}₫ (${closedIn.length} ca)` : 'Chưa chốt ca nào',
+      money: closedIn.reduce((a, s) => a + Math.abs(n(s.diff)), 0),
     },
     {
       key: 'kho', label: 'Kho thịt', ref: '7',
@@ -528,11 +577,13 @@ export async function healthCheck(db: DB, storeId: string, from: string, to: str
       key: 'huy', label: 'Hủy/Xóa', ref: '3',
       level: e.selfApproved.length ? 'bad' : voids > 3 ? 'warn' : 'ok',
       value: `${voids} hủy HĐ · ${clears} xóa đơn`,
+      money: e.billVoids.reduce((a, x) => a + n(x.amount), 0),
     },
     {
       key: 'chi', label: 'Sổ chi', ref: '18',
       level: e.expHigh.length || e.noPhoto.length ? 'warn' : 'ok',
       value: e.expHigh.length || e.noPhoto.length ? `${e.expHigh.length + e.noPhoto.length} khoản cần xem` : 'Không có khoản bất thường',
+      money: [...e.expHigh, ...e.noPhoto].reduce((a, x) => a + n(x.amount), 0),
     },
     {
       key: 'duyet', label: 'Chờ duyệt', ref: 'duyet',
@@ -560,7 +611,7 @@ fraudRoutes.get('/reports/fraud', requirePerm('report.fraud'), async (c) => {
           ORDER BY p.created_at DESC LIMIT 50`,
     ),
     db.all<Record<string, any>>(
-      sql`SELECT code, source, app_code, total, created_at FROM orders WHERE store_id = ${storeId} AND type = 'delivery' AND status <> 'void' AND business_date = ${today} ORDER BY created_at DESC LIMIT 100`,
+      sql`SELECT code, source, app_code, total, created_at FROM orders WHERE store_id = ${storeId} AND type = 'delivery' AND status <> 'void' AND app_check IS NULL AND business_date = ${today} ORDER BY created_at DESC LIMIT 100`,
     ),
     db.all<{ at: number }>(sql`SELECT max(created_at) AS at FROM audit_log WHERE store_id = ${storeId} AND type = 'fraud.mystery'`),
   ]);
@@ -587,6 +638,7 @@ fraudRoutes.get('/reports/fraud', requirePerm('report.fraud'), async (c) => {
     notices: e.notices,
     trends: e.trends,
     tasks,
+    owner_findings: e.ownerFindings,
   });
 });
 

@@ -144,9 +144,11 @@ export interface BookLine {
   ref_id: string | null;
   edited: number;
   deleted: number;
+  /** Khóa ảnh chứng từ (phiếu chi, phiếu mua thịt sống, phiếu nhập NL) — không phải số chứng từ. */
+  photo: string | null;
 }
 
-const COLS = 'id, day, grp, dir, fund, amount, descr, doc, src, staff_id, at, period, pair_id, ref_type, ref_id, edited, deleted';
+const COLS = 'id, day, grp, dir, fund, amount, descr, doc, src, staff_id, at, period, pair_id, ref_type, ref_id, edited, deleted, photo';
 
 /**
  * Mọi nguồn dòng sổ trong [from, to] — mỗi nguồn 1 câu SELECT riêng.
@@ -161,11 +163,11 @@ export function linesParts(st: StoreBooks, from: string, to: string): SQL[] {
   CASE p.method WHEN 'cash' THEN 'cash' WHEN 'cod' THEN 'cash' WHEN 'app' THEN 'app' ELSE 'bank' END AS fund,
   abs(p.amount) AS amount,
   CASE WHEN p.is_refund = 1 THEN 'Hoàn tiền đơn #' WHEN p.is_deposit = 1 THEN 'Cọc đơn hẹn #' ELSE 'Đơn #' END || o.code || coalesce(' · ' || o.source, '') AS descr,
-  p.bank_ref AS doc, 'auto' AS src, p.staff_id AS staff_id, p.created_at AS at, NULL AS period, NULL AS pair_id, 'order' AS ref_type, p.order_id AS ref_id, 0 AS edited, 0 AS deleted
+  p.bank_ref AS doc, 'auto' AS src, p.staff_id AS staff_id, p.created_at AS at, NULL AS period, NULL AS pair_id, 'order' AS ref_type, p.order_id AS ref_id, 0 AS edited, 0 AS deleted, NULL AS photo
 FROM payments p JOIN orders o ON o.id = p.order_id
 WHERE p.store_id = ${S} AND p.business_date BETWEEN ${from} AND ${to} AND p.amount <> 0`,
     sql`SELECT 'fee:' || o.id, o.business_date, 'phiapp', 'out', 'none', (o.total * ${feeCase(st)}) / 1000,
-  'Phí app ước tính #' || o.code || ' · ' || coalesce(o.source, ''), o.app_code, 'auto', o.staff_id, o.created_at, NULL, NULL, 'order', o.id, 0, 0
+  'Phí app ước tính #' || o.code || ' · ' || coalesce(o.source, ''), o.app_code, 'auto', o.staff_id, o.created_at, NULL, NULL, 'order', o.id, 0, 0, NULL
 FROM orders o
 WHERE o.store_id = ${S} AND o.business_date BETWEEN ${from} AND ${to} AND o.type = 'delivery' AND o.status <> 'void'`,
     sql`SELECT e.id, e.business_date,
@@ -175,23 +177,23 @@ WHERE o.store_id = ${S} AND o.business_date BETWEEN ${from} AND ${to} AND o.type
        WHEN e.category = 'dien' THEN 'diennuoc'
        WHEN e.category = 'khac' THEN 'khac'
        ELSE 'vanhanh' END,
-  'out', e.source, e.amount, e.description, e.photo, 'auto', e.staff_id, e.created_at, NULL, NULL, 'expense', e.id, 0, 0
+  'out', e.source, e.amount, e.description, NULL, 'auto', e.staff_id, e.created_at, NULL, NULL, 'expense', e.id, 0, 0, e.photo
 FROM expenses e
 WHERE e.store_id = ${S} AND e.business_date BETWEEN ${from} AND ${to} AND e.status IN ('done', 'approved') AND e.voided_at IS NULL`,
-    sql`SELECT r.id, r.business_date, 'nguyenlieu', 'out', r.payment, r.amount, 'Mua thịt sống · ' || r.supplier || ' · ' || r.con || ' con', r.photo, 'auto', r.staff_id, r.created_at, NULL, NULL, 'raw_buy', r.id, 0, 0
+    sql`SELECT r.id, r.business_date, 'nguyenlieu', 'out', r.payment, r.amount, 'Mua thịt sống · ' || r.supplier || ' · ' || r.con || ' con', NULL, 'auto', r.staff_id, r.created_at, NULL, NULL, 'raw_buy', r.id, 0, 0, r.photo
 FROM raw_buys r
 WHERE r.store_id = ${S} AND r.business_date BETWEEN ${from} AND ${to} AND r.void = 0 AND r.payment IN ('cash', 'bank')
   AND NOT EXISTS (SELECT 1 FROM expenses e2 WHERE e2.store_id = r.store_id AND e2.ref_type = 'raw_buy' AND e2.ref_id = r.id)`,
-    sql`SELECT i.id, i.business_date, 'nguyenlieu', 'out', i.payment, i.total, 'Nhập nguyên liệu · ' || i.supplier, i.photo, 'auto', i.staff_id, i.created_at, NULL, NULL, 'ingredient_purchase', i.id, 0, 0
+    sql`SELECT i.id, i.business_date, 'nguyenlieu', 'out', i.payment, i.total, 'Nhập nguyên liệu · ' || i.supplier, NULL, 'auto', i.staff_id, i.created_at, NULL, NULL, 'ingredient_purchase', i.id, 0, 0, i.photo
 FROM ingredient_purchases i
 WHERE i.store_id = ${S} AND i.business_date BETWEEN ${from} AND ${to} AND i.void = 0 AND i.payment IN ('cash', 'bank')
   AND NOT EXISTS (SELECT 1 FROM expenses e3 WHERE e3.store_id = i.store_id AND e3.ref_type = 'ingredient_purchase' AND e3.ref_id IN (i.id, i.batch_id))`,
     sql`SELECT 'shift:' || sh.id, sh.business_date, 'chenhquy', CASE WHEN sh.diff > 0 THEN 'in' ELSE 'out' END, 'cash', abs(sh.diff),
-  'Chênh lệch két khi chốt ' || sh.name, NULL, 'auto', sh.closed_by, sh.closed_at, NULL, NULL, 'shift', sh.id, 0, 0
+  'Chênh lệch két khi chốt ' || sh.name, NULL, 'auto', sh.closed_by, sh.closed_at, NULL, NULL, 'shift', sh.id, 0, 0, NULL
 FROM shifts sh
 WHERE sh.store_id = ${S} AND sh.business_date BETWEEN ${from} AND ${to} AND sh.closed_at IS NOT NULL AND coalesce(sh.diff, 0) <> 0
   AND NOT EXISTS (SELECT 1 FROM book_entries b2 WHERE b2.store_id = sh.store_id AND b2.ref_type = 'shift' AND b2.ref_id = sh.id AND b2."group" = 'chenhquy')`,
-    sql`SELECT b.id, b.day, b."group", b.direction, b.fund, b.amount, b.description, b.doc, b.source, b.staff_id, b.created_at, b.period, b.pair_id, b.ref_type, b.ref_id, b.edited, b.deleted
+    sql`SELECT b.id, b.day, b."group", b.direction, b.fund, b.amount, b.description, b.doc, b.source, b.staff_id, b.created_at, b.period, b.pair_id, b.ref_type, b.ref_id, b.edited, b.deleted, NULL
 FROM book_entries b
 WHERE b.store_id = ${S} AND b.day BETWEEN ${from} AND ${to}`
   ];
@@ -280,6 +282,18 @@ export interface PL {
   channels: Record<string, { orders: number; revenue: number }>;
   purchases: { raw: number; meat_expense: number; ingredients: number };
   meat_by_product: Array<{ product_id: string; name: string; sold_g: number; waste_g: number; cost: number }>;
+  /**
+   * Giá vốn tách theo thành phần (tab Kết quả, dòng con dưới "Giá vốn"):
+   * thịt đã bán theo từng thành phẩm; nguyên liệu theo từng nguyên liệu (tiền nhập trong kỳ) + nhập phụ ghi ở Sổ chi;
+   * thịt hao: bỏ đi (phiếu bỏ/hỏng + bỏ khi chốt kho), NV ăn ca, hao hụt khi chốt kho.
+   */
+  cogs_breakdown: {
+    meat: Array<{ product_id: string; name: string; amount: number }>;
+    ingredients: Array<{ key: string; name: string; amount: number }>;
+    waste: { discard: number; meal: number; shrink: number };
+  };
+  /** Nhóm chi phí cố định có tháng đã ghi thực chi trong kỳ. */
+  actual: string[];
 }
 
 interface ProductCost {
@@ -313,15 +327,19 @@ export async function computePL(db: DB, st: StoreBooks, from: string, to: string
           JOIN unit_stock us ON us.store_id = oi.store_id AND us.unit_id = oi.unit_id
           WHERE ${soldIn(S, from, to)} AND oi.status <> 'void' GROUP BY us.product_id`,
     ),
-    db.all<{ pid: string; grams: number }>(
-      sql`SELECT product_id AS pid, sum(qty) AS grams FROM stock_logs
-          WHERE store_id = ${S} AND business_date BETWEEN ${from} AND ${to} AND void = 0 AND type IN ('out', 'meal') GROUP BY product_id`,
+    db.all<{ pid: string; type: string; grams: number }>(
+      sql`SELECT product_id AS pid, type, sum(qty) AS grams FROM stock_logs
+          WHERE store_id = ${S} AND business_date BETWEEN ${from} AND ${to} AND void = 0 AND type IN ('out', 'meal') GROUP BY product_id, type`,
     ),
     db.all<{ pid: string; discard: number; shrink: number }>(
       sql`SELECT product_id AS pid, sum(discard_qty) AS discard, sum(CASE WHEN variance > 0 THEN variance ELSE 0 END) AS shrink FROM stock_counts
           WHERE store_id = ${S} AND business_date BETWEEN ${from} AND ${to} GROUP BY product_id`,
     ),
-    db.all<{ total: number }>(sql`SELECT coalesce(sum(total), 0) AS total FROM ingredient_purchases WHERE store_id = ${S} AND business_date BETWEEN ${from} AND ${to} AND void = 0`),
+    db.all<{ iid: string; name: string | null; total: number }>(
+      sql`SELECT ip.ingredient_id AS iid, max(i.name) AS name, coalesce(sum(ip.total), 0) AS total FROM ingredient_purchases ip
+          LEFT JOIN ingredients i ON i.store_id = ip.store_id AND i.id = ip.ingredient_id
+          WHERE ip.store_id = ${S} AND ip.business_date BETWEEN ${from} AND ${to} AND ip.void = 0 GROUP BY ip.ingredient_id`,
+    ),
     db.all<{ total: number }>(sql`SELECT coalesce(sum(amount), 0) AS total FROM raw_buys WHERE store_id = ${S} AND business_date BETWEEN ${from} AND ${to} AND void = 0`),
     db.all<{ category: string; total: number }>(
       sql`SELECT category, coalesce(sum(amount), 0) AS total FROM expenses
@@ -354,25 +372,42 @@ export async function computePL(db: DB, st: StoreBooks, from: string, to: string
   const appRevenue = channels.delivery?.revenue ?? 0;
 
   // Giá vốn thịt = gram bán × giá vốn/kg; hàng bỏ, NV ăn, hao hụt (chốt kho) cũng tính theo giá vốn.
-  const byProd = new Map<string, { sold: number; waste: number }>();
-  const bp = (id: string) => byProd.get(id) ?? (byProd.set(id, { sold: 0, waste: 0 }), byProd.get(id)!);
+  const byProd = new Map<string, { sold: number; discard: number; meal: number; shrink: number }>();
+  const bp = (id: string) => byProd.get(id) ?? (byProd.set(id, { sold: 0, discard: 0, meal: 0, shrink: 0 }), byProd.get(id)!);
   for (const r of meat) bp(r.pid).sold += Number(r.grams);
-  for (const r of logs) bp(r.pid).waste += Number(r.grams);
-  for (const r of counts) bp(r.pid).waste += Number(r.discard) + Number(r.shrink);
+  for (const r of logs) bp(r.pid)[r.type === 'meal' ? 'meal' : 'discard'] += Number(r.grams);
+  for (const r of counts) {
+    bp(r.pid).discard += Number(r.discard);
+    bp(r.pid).shrink += Number(r.shrink);
+  }
   let cogsMeat = 0;
   let cogsWaste = 0;
   const meatByProduct: PL['meat_by_product'] = [];
+  const waste = { discard: 0, meal: 0, shrink: 0 };
+  const meatRows: PL['cogs_breakdown']['meat'] = [];
   for (const [pid, v] of byProd) {
     const p = prods.find((x) => x.id === pid);
     const cost = Number(p?.cost ?? 0);
-    const sc = Math.round((v.sold * cost) / 1000);
-    const wc = Math.round((v.waste * cost) / 1000);
+    const g2v = (g: number) => Math.round((g * cost) / 1000);
+    const sc = g2v(v.sold);
+    const parts = { discard: g2v(v.discard), meal: g2v(v.meal), shrink: g2v(v.shrink) };
+    const wc = parts.discard + parts.meal + parts.shrink;
+    waste.discard += parts.discard;
+    waste.meal += parts.meal;
+    waste.shrink += parts.shrink;
     cogsMeat += sc;
     cogsWaste += wc;
-    meatByProduct.push({ product_id: pid, name: p?.name ?? pid, sold_g: v.sold, waste_g: v.waste, cost: sc + wc });
+    meatByProduct.push({ product_id: pid, name: p?.name ?? pid, sold_g: v.sold, waste_g: v.discard + v.meal + v.shrink, cost: sc + wc });
+    if (sc) meatRows.push({ product_id: pid, name: p?.name ?? pid, amount: sc });
   }
+  meatRows.sort((a, b) => b.amount - a.amount);
   const expBy = Object.fromEntries(exps.map((e) => [e.category, Number(e.total)]));
-  const cogsIng = Number(ingBuy[0]?.total ?? 0) + (expBy.nhapphu ?? 0);
+  const ingRows: PL['cogs_breakdown']['ingredients'] = ingBuy
+    .map((r) => ({ key: r.iid, name: r.name ?? r.iid, amount: Number(r.total) }))
+    .filter((r) => r.amount)
+    .sort((a, b) => b.amount - a.amount);
+  if (expBy.nhapphu) ingRows.push({ key: 'nhapphu', name: 'Nhập nguyên liệu ghi ở Sổ chi', amount: expBy.nhapphu });
+  const cogsIng = ingRows.reduce((a, r) => a + r.amount, 0);
   const cogs = cogsMeat + cogsWaste + cogsIng;
 
   const g = (k: string) => groups[k] ?? { in: 0, out: 0 };
@@ -393,6 +428,7 @@ export async function computePL(db: DB, st: StoreBooks, from: string, to: string
   ];
   const fixedVals: Record<string, number> = { luong: 0, matbang: 0, diennuoc: 0 };
   const estimated = new Set<string>();
+  const actualUsed = new Set<string>();
   let otherFixed = 0;
   let depreciation = 0;
   for (const m of months) {
@@ -401,8 +437,10 @@ export async function computePL(db: DB, st: StoreBooks, from: string, to: string
     const share = spanDays(a, b) / daysInMonth(m);
     for (const [grp, key] of FIX) {
       const act = actual.get(`${grp}|${m}`);
-      if (act && act > 0) fixedVals[grp]! += act * share;
-      else {
+      if (act && act > 0) {
+        fixedVals[grp]! += act * share;
+        actualUsed.add(grp);
+      } else {
         fixedVals[grp]! += st.fixed[key] * share;
         if (st.fixed[key] > 0) estimated.add(grp);
       }
@@ -429,6 +467,7 @@ export async function computePL(db: DB, st: StoreBooks, from: string, to: string
     adj_out: adjOut,
   };
   if (st.fixed.other > 0) estimated.add('khac');
+  if (g('khac').out - g('khac').in > 0) actualUsed.add('khac');
   const opexTotal = Object.values(opex).reduce((a, b) => a + b, 0);
   const pbt = gross - opexTotal;
 
@@ -468,6 +507,8 @@ export async function computePL(db: DB, st: StoreBooks, from: string, to: string
     channels,
     purchases: { raw: Number(rawBuy[0]?.total ?? 0), meat_expense: expBy.nhapthit ?? 0, ingredients: cogsIng },
     meat_by_product: meatByProduct,
+    cogs_breakdown: { meat: meatRows, ingredients: ingRows, waste },
+    actual: [...actualUsed],
   };
 }
 
@@ -498,4 +539,50 @@ export async function appReceivables(db: DB, st: StoreBooks) {
       const extra = Number(settled.find((x) => x.source === source && x.grp === 'phiapp')?.total ?? 0);
       return { source, sales: sale, est_fee: fee, paid, extra_fee: extra, outstanding: sale - fee - paid - extra };
     });
+}
+
+/**
+ * Lãi gộp từng ngày (bảng "Theo ngày", hộp "Chi tiết: Lãi gộp / Giá vốn"):
+ * doanh thu − phí app ước tính − giá vốn (thịt bán + thịt hao theo giá vốn/kg + tiền nhập NL trong ngày).
+ * Cùng cách tính với computePL, chưa gồm thu khác / điều chỉnh / phí app trừ thêm (ghi theo kỳ, không theo ngày bán).
+ */
+export async function dailyGross(db: DB, st: StoreBooks, from: string, to: string) {
+  const S = st.id;
+  const [rev, fee, meat, logs, counts, ing, exps, prods] = await Promise.all([
+    db.all<{ day: string; total: number }>(sql`SELECT ${REVDAY} AS day, coalesce(sum(o.total), 0) AS total FROM orders o WHERE ${soldIn(S, from, to)} GROUP BY 1`),
+    db.all<{ day: string; total: number }>(
+      sql`SELECT o.business_date AS day, coalesce(sum((o.total * ${feeCase(st)}) / 1000), 0) AS total FROM orders o
+          WHERE o.store_id = ${S} AND o.business_date BETWEEN ${from} AND ${to} AND o.type = 'delivery' AND o.status <> 'void' GROUP BY 1`,
+    ),
+    db.all<{ day: string; pid: string; grams: number }>(
+      sql`SELECT ${REVDAY} AS day, us.product_id AS pid, sum(oi.qty * us.grams) AS grams
+          FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN unit_stock us ON us.store_id = oi.store_id AND us.unit_id = oi.unit_id
+          WHERE ${soldIn(S, from, to)} AND oi.status <> 'void' GROUP BY 1, 2`,
+    ),
+    db.all<{ day: string; pid: string; grams: number }>(
+      sql`SELECT business_date AS day, product_id AS pid, sum(qty) AS grams FROM stock_logs
+          WHERE store_id = ${S} AND business_date BETWEEN ${from} AND ${to} AND void = 0 AND type IN ('out', 'meal') GROUP BY 1, 2`,
+    ),
+    db.all<{ day: string; pid: string; grams: number }>(
+      sql`SELECT business_date AS day, product_id AS pid, sum(discard_qty + CASE WHEN variance > 0 THEN variance ELSE 0 END) AS grams FROM stock_counts
+          WHERE store_id = ${S} AND business_date BETWEEN ${from} AND ${to} GROUP BY 1, 2`,
+    ),
+    db.all<{ day: string; total: number }>(
+      sql`SELECT business_date AS day, coalesce(sum(total), 0) AS total FROM ingredient_purchases WHERE store_id = ${S} AND business_date BETWEEN ${from} AND ${to} AND void = 0 GROUP BY 1`,
+    ),
+    db.all<{ day: string; total: number }>(
+      sql`SELECT business_date AS day, coalesce(sum(amount), 0) AS total FROM expenses
+          WHERE store_id = ${S} AND business_date BETWEEN ${from} AND ${to} AND status IN ('done', 'approved') AND voided_at IS NULL AND ref_type IS NULL AND category = 'nhapphu' GROUP BY 1`,
+    ),
+    db.all<ProductCost>(sql`SELECT id, name, cost FROM finished_products WHERE store_id = ${S}`),
+  ]);
+  const cost = new Map(prods.map((p) => [p.id, Number(p.cost)]));
+  const out = new Map<string, { revenue: number; app_fee: number; cogs: number; gross: number }>();
+  const at = (d: string) => out.get(d) ?? (out.set(d, { revenue: 0, app_fee: 0, cogs: 0, gross: 0 }), out.get(d)!);
+  for (const r of rev) at(r.day).revenue += Number(r.total);
+  for (const r of fee) at(r.day).app_fee += Number(r.total);
+  for (const r of [...meat, ...logs, ...counts]) at(r.day).cogs += Math.round((Number(r.grams) * (cost.get(r.pid) ?? 0)) / 1000);
+  for (const r of [...ing, ...exps]) at(r.day).cogs += Number(r.total);
+  for (const v of out.values()) v.gross = v.revenue - v.app_fee - v.cogs;
+  return out;
 }

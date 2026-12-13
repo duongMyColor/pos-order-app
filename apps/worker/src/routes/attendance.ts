@@ -2,16 +2,17 @@
  * Chấm công (bản đơn giản) — features/attendance.md, EP-65 / EP-66 / EP-67.
  * Người có quyền staff.clock chấm cho NV khác; không ai tự chấm cho mình.
  */
-import { and, asc, eq, gte, isNull, lt, lte } from 'drizzle-orm';
+import { and, asc, eq, gte, isNull, lt, lte, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { businessDate, ErrorCode } from '@pos/shared';
 import { z } from 'zod';
 import type { AppEnv } from '../env';
 import { schema } from '../db/client';
 import { body, err, iso, now } from '../lib/http';
-import { denyDisplay, requirePerm, requireSession } from '../middleware/auth';
+import { denyDisplay, permLevel, requirePerm, requireSession } from '../middleware/auth';
 import { idempotent } from '../middleware/idempotency';
 import { AuditType, auditStmt } from '../services/audit';
+import { soldIn } from '../services/books-calc';
 
 const s = schema;
 export const attendanceRoutes = new Hono<AppEnv>();
@@ -87,6 +88,16 @@ attendanceRoutes.get('/attendance', requirePerm('staff.clock'), async (c) => {
 
   // Chấm công hôm nay: NV đang làm (active, chưa khóa).
   const roleName = (id: string) => roles.find((r) => r.id === id)?.name ?? id;
+  // Cột "Đơn · Doanh thu": đơn đã bán hôm nay theo người nhận đơn (orders.staff_id) — chỉ người xem được doanh thu (report.revenue).
+  const showSales = permLevel(c, 'report.revenue') === 'yes';
+  const sales = showSales
+    ? await db.all<{ staff_id: string; n: number; total: number }>(sql`SELECT o.staff_id AS staff_id, count(*) AS n, sum(o.total) AS total FROM orders o WHERE ${soldIn(storeId, today, today)} GROUP BY 1`)
+    : [];
+  const salesOf = (id: string) => {
+    if (!showSales) return null;
+    const r = sales.find((x) => x.staff_id === id);
+    return { orders: Number(r?.n ?? 0), revenue: Number(r?.total ?? 0) };
+  };
   return c.json({
     month,
     today,
@@ -96,7 +107,7 @@ attendanceRoutes.get('/attendance', requirePerm('staff.clock'), async (c) => {
       .map((x) => {
         const mine = todayRows.filter((r) => r.staff_id === x.id);
         const openRow = mine.find((r) => !r.out_at) ?? open.find((r) => r.staff_id === x.id);
-        return { id: x.id, name: x.name, role: roleName(x.role_id), working: !!openRow, open_id: openRow?.id ?? null, entries: mine.map(pubRow) };
+        return { id: x.id, name: x.name, role: roleName(x.role_id), working: !!openRow, open_id: openRow?.id ?? null, entries: mine.map(pubRow), sales: salesOf(x.id) };
       }),
     forgotten: open.map((r) => ({ ...pubRow(r), name: nameOf(r.staff_id) })),
     sheet,

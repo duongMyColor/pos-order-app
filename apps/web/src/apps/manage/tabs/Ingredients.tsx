@@ -1,15 +1,18 @@
 /**
  * Nguyên liệu (features/ingredients.md, ui/management-panel.md "Nguyên liệu"):
- * Bảng tồn (Đầu kỳ | + Nhập vào | ± Kiểm kê | = Cuối kỳ | Đủ dùng) · Mua nguyên liệu (phiếu nhập) · Kiểm kê tuần · Nợ NCC.
+ * Bố cục theo prototype: kỳ Ngày/Tuần/Tháng · [Kiểm kê] [+ Nhập hàng] · bảng tồn (Đầu kỳ | + Nhập vào | ± Kiểm kê | = Cuối kỳ | Đủ dùng)
+ * · Phiếu nhập trong kỳ · Nợ NCC.
  * Không có định mức/tự trừ khi bán (mở rộng sau). API: EP-35 /ingredients/* (QL + Chủ).
  * Số lượng: phần nghìn của đơn vị (1,5 kg = 1500).
  */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { useState, type ReactNode } from 'react';
 import { businessDate, formatClock, formatVnd, LIMITS, uuidv7 } from '@pos/shared';
 import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Seg, Switch, toast } from '../../../design-system/components';
 import { api, errorMessage } from '../../../shared/api';
+import { Panel } from '../sections/Panel';
+import { Table, Td, Th } from '../sections/stock/table';
 import { useManage } from '../session';
 import { PhotoButton, PhotoField } from './PhotoField';
 import { VoidModal } from './RawMeat';
@@ -59,14 +62,46 @@ const dm = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}`;
 const PAY_LABEL: Record<Batch['payment'], string> = { cash: 'Tiền két', bank: 'Chuyển khoản', debt: 'Ghi nợ' };
 const APPROVAL_LABEL: Record<string, string> = { pending: 'Chờ chủ duyệt', approved: 'Chủ đã duyệt', rejected: 'Chủ từ chối', expired: 'Hết hạn duyệt' };
 
-type View = 'stock' | 'buys' | 'check' | 'debt';
+type Period = 'day' | 'week' | 'month';
+
+/** Ngày "YYYY-MM-DD" ± n ngày (lịch, không phụ thuộc múi giờ máy). */
+const addDays = (day: string, n: number) => {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+const minDay = (a: string, b: string) => (a < b ? a : b);
+
+/** Kỳ xem: Ngày = 1 ngày; Tuần = thứ 2 → chủ nhật; Tháng = ngày 1 → cuối tháng (không quá hôm nay). */
+function rangeOf(period: Period, anchor: string, today: string) {
+  if (period === 'day') return { from: anchor, to: anchor };
+  if (period === 'week') {
+    const wd = (new Date(`${anchor}T00:00:00Z`).getUTCDay() + 6) % 7;
+    const from = addDays(anchor, -wd);
+    return { from, to: minDay(addDays(from, 6), today) };
+  }
+  const from = `${anchor.slice(0, 8)}01`;
+  const next = new Date(`${from}T00:00:00Z`);
+  next.setUTCMonth(next.getUTCMonth() + 1);
+  return { from, to: minDay(addDays(next.toISOString().slice(0, 10), -1), today) };
+}
+function shiftAnchor(period: Period, anchor: string, dir: 1 | -1) {
+  if (period === 'day') return addDays(anchor, dir);
+  if (period === 'week') return addDays(anchor, 7 * dir);
+  const d = new Date(`${anchor.slice(0, 8)}01T00:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() + dir);
+  return d.toISOString().slice(0, 10);
+}
 
 export default function Ingredients() {
   const qc = useQueryClient();
-  const [view, setView] = useState<View>('stock');
-  const [to, setTo] = useState(() => businessDate(Date.now()));
-  const [from, setFrom] = useState(() => businessDate(Date.now() - 6 * 86_400_000));
+  const today = businessDate(Date.now());
+  const [period, setPeriod] = useState<Period>('day');
+  const [anchor, setAnchor] = useState(today);
+  const { from, to } = rangeOf(period, anchor, today);
+  const [checking, setChecking] = useState(false);
   const q = useQuery({ queryKey: ['ing', from, to], queryFn: () => api<{ items: Ing[]; debt_total: number }>('GET', `/ingredients?from=${from}&to=${to}`) });
+  const buys = useQuery({ queryKey: ['ing-buys', from, to], queryFn: () => api<{ items: Batch[] }>('GET', `/ingredients/purchases?from=${from}&to=${to}`) });
   const [modal, setModal] = useState<'buy' | 'new' | null>(null);
   const [edit, setEdit] = useState<Ing | null>(null);
   const refresh = () => void qc.invalidateQueries({ queryKey: ['ing'] });
@@ -75,34 +110,59 @@ export default function Ingredients() {
   const items = q.data.items;
   const active = items.filter((i) => !i.off);
   const needBuy = active.filter((i) => i.need_buy || i.urgent).length;
+  const okBuys = (buys.data?.items ?? []).filter((b) => !b.void);
+  const label =
+    period === 'day' ? `${anchor === today ? 'Hôm nay · ' : ''}${dm(anchor)}` : period === 'week' ? `${dm(from)} – ${dm(to)}` : `Tháng ${anchor.slice(5, 7)}/${anchor.slice(0, 4)}`;
+  const nextDisabled = to >= today;
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-line bg-surface px-3 py-2">
+    <div className="flex flex-col gap-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Seg className="flex-none" value={period} onChange={(v) => (setPeriod(v), setAnchor(today))} options={[{ value: 'day', label: 'Ngày' }, { value: 'week', label: 'Tuần' }, { value: 'month', label: 'Tháng' }]} />
+          <Button size="sm" aria-label="Kỳ trước" onClick={() => setAnchor(shiftAnchor(period, anchor, -1))}>‹</Button>
+          <b className="min-w-[130px] text-center">{label}</b>
+          <Button size="sm" aria-label="Kỳ sau" disabled={nextDisabled} onClick={() => setAnchor(minDay(shiftAnchor(period, anchor, 1), today))}>›</Button>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => setChecking(!checking)}>{checking ? 'Xem bảng tồn' : 'Kiểm kê'}</Button>
+          <Button variant="primary" disabled={!active.length} onClick={() => setModal('buy')}>+ Nhập hàng</Button>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm text-muted">
         <span>
-          Đang nợ nhà cung cấp: <b className={q.data.debt_total > 0 ? 'text-danger' : ''}>{formatVnd(q.data.debt_total)}</b>
+          Tiền nhập <b className="text-fg">{formatVnd(okBuys.reduce((n, b) => n + b.total, 0))}</b> · {okBuys.length} phiếu
         </span>
-        {needBuy ? <Pill tone="danger">{needBuy} loại cần mua</Pill> : null}
+        {needBuy ? (
+          <span className="text-warn">
+            <b>{needBuy}</b> nguyên liệu dưới mức tối thiểu
+          </span>
+        ) : null}
+        {q.data.debt_total > 0 ? (
+          <span className="text-danger">
+            Đang nợ nhà cung cấp <b>{formatVnd(q.data.debt_total)}</b>
+          </span>
+        ) : null}
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Button variant="primary" disabled={!active.length} onClick={() => setModal('buy')}>+ Nhập hàng</Button>
-        <Button onClick={() => setModal('new')}>Thêm nguyên liệu</Button>
-      </div>
-      <Seg
-        value={view}
-        onChange={setView}
-        options={[
-          { value: 'stock', label: 'Tồn kho' },
-          { value: 'buys', label: 'Phiếu nhập' },
-          { value: 'check', label: 'Kiểm kê' },
-          { value: 'debt', label: 'Nợ NCC' },
-        ]}
-      />
-      {view === 'stock' ? (
-        <StockTable items={items} from={from} to={to} setFrom={setFrom} setTo={setTo} onEdit={setEdit} onSeeded={refresh} />
-      ) : null}
-      {view === 'buys' ? <Buys onChanged={refresh} /> : null}
-      {view === 'check' ? <Check items={active} onDone={refresh} /> : null}
-      {view === 'debt' ? <Debts onChanged={refresh} /> : null}
+      {checking ? (
+        <Panel title="Kiểm kê nguyên liệu" note="Đếm/cân từng loại, gõ số thực tế. Chênh lệch = máy tính còn − thực tế.">
+          <Check items={active} onDone={refresh} />
+        </Panel>
+      ) : (
+        <section className="flex min-w-0 flex-col gap-3 rounded border border-line bg-surface p-4">
+          <StockTable items={items} onEdit={setEdit} onSeeded={refresh} />
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-2.5 text-xs text-muted">
+            <b className="text-fg">Cuối kỳ = Đầu kỳ + Nhập ± Kiểm kê</b>
+            <span>“Đủ dùng” = Cuối kỳ ÷ lượng dùng TB/ngày (tính từ các lần kiểm kê) — cần ít nhất 1 lần kiểm kê.</span>
+            <Button size="sm" onClick={() => setModal('new')}>+ Thêm nguyên liệu</Button>
+          </div>
+        </section>
+      )}
+      <Panel title={`Phiếu nhập · ${label}`}>
+        <Buys q={buys} onChanged={refresh} />
+      </Panel>
+      <Panel title="Nợ nhà cung cấp" note="Phiếu ghi nợ chưa trả. Trả nợ: máy tự ghi khoản chi vào Sổ chi hôm nay.">
+        <Debts onChanged={refresh} />
+      </Panel>
       {modal === 'buy' ? <BuyForm items={active} onClose={() => setModal(null)} onDone={() => (setModal(null), refresh(), void qc.invalidateQueries({ queryKey: ['ing-buys'] }))} /> : null}
       {modal === 'new' || edit ? (
         <IngForm
@@ -119,7 +179,7 @@ export default function Ingredients() {
   );
 }
 
-function StockTable({ items, from, to, setFrom, setTo, onEdit, onSeeded }: { items: Ing[]; from: string; to: string; setFrom: (v: string) => void; setTo: (v: string) => void; onEdit: (i: Ing) => void; onSeeded: () => void }) {
+function StockTable({ items, onEdit, onSeeded }: { items: Ing[]; onEdit: (i: Ing) => void; onSeeded: () => void }) {
   const seed = useMutation({
     mutationFn: () => api('POST', '/ingredients/defaults', {}),
     onSuccess: () => (toast('Đã tạo danh sách mặc định'), onSeeded()),
@@ -134,50 +194,44 @@ function StockTable({ items, from, to, setFrom, setTo, onEdit, onSeeded }: { ite
     );
   }
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-end gap-2">
-        <Field label="Từ ngày">
-          <Input type="date" value={from} max={to} onChange={(e) => e.target.value && setFrom(e.target.value)} />
-        </Field>
-        <Field label="Đến ngày">
-          <Input type="date" value={to} min={from} onChange={(e) => e.target.value && setTo(e.target.value)} />
-        </Field>
-      </div>
-      <div className="overflow-x-auto rounded border border-line bg-surface">
-        <table className="w-full min-w-[760px] border-collapse text-left">
-          <thead>
-            <tr className="text-label uppercase text-muted">
-              {['Nguyên liệu', 'Đầu kỳ', '+ Nhập vào', '± Kiểm kê', '= Cuối kỳ', 'Đủ dùng (ngày)', 'Tối thiểu', ''].map((h, i) => (
-                <th key={i} className={clsx('border-b border-line px-3 py-2 font-semibold', i > 0 && i < 7 && 'text-right')}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((i) => (
-              <tr key={i.id} className={clsx('border-b border-line', i.off && 'text-muted')}>
-                <td className="px-3 py-2">
-                  <span className={clsx('font-semibold', i.off && 'line-through')}>{i.name}</span> <span className="text-muted">({i.unit})</span>
-                  {i.urgent ? <Pill tone="danger" className="ml-1">Mua ngay</Pill> : i.need_buy ? <Pill tone="danger" className="ml-1">Cần mua</Pill> : null}
-                  {i.off ? <Pill tone="stock" className="ml-1">Đã tắt</Pill> : null}
-                </td>
-                <td className="px-3 py-2 text-right">{fq(i.open)}</td>
-                <td className="px-3 py-2 text-right text-accent">{i.added ? `+${fq(i.added)}` : '0'}</td>
-                <td className={clsx('px-3 py-2 text-right', i.adjusted < 0 && 'text-danger')}>{i.adjusted > 0 ? `+${fq(i.adjusted)}` : fq(i.adjusted)}</td>
-                <td className="px-3 py-2 text-right font-semibold">{fq(i.close)}</td>
-                <td className={clsx('px-3 py-2 text-right', i.urgent && 'font-semibold text-danger')}>{i.days_left === null ? '—' : nf.format(i.days_left)}</td>
-                <td className="px-3 py-2 text-right text-muted">{fq(i.low)}</td>
-                <td className="px-3 py-2 text-right">
-                  <Button size="sm" variant="ghost" onClick={() => onEdit(i)}>Sửa</Button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="text-sm text-muted">
-        Tồn hiện tại = Cuối kỳ khi kỳ kết thúc hôm nay. "Đủ dùng" = Cuối kỳ ÷ lượng dùng TB/ngày (tính từ chênh lệch giữa các lần kiểm kê) — cần ít nhất 1 lần kiểm kê.
-      </div>
-    </div>
+    <Table min={760}>
+      <thead>
+        <tr>
+          <Th>Nguyên liệu</Th>
+          <Th r>Đầu kỳ</Th>
+          <Th r>+ Nhập vào</Th>
+          <Th r>± Kiểm kê</Th>
+          <Th r>= Cuối kỳ</Th>
+          <Th r>Đủ dùng</Th>
+          <Th r>Tối thiểu</Th>
+          <Th />
+        </tr>
+      </thead>
+      <tbody>
+        {items.map((i) => (
+          <tr key={i.id} className={clsx(i.off && 'text-muted')}>
+            <Td>
+              <span className={clsx('font-semibold', i.off && 'line-through')}>{i.name}</span>
+              {i.urgent ? <Pill tone="danger" className="ml-1.5">Mua ngay</Pill> : i.need_buy ? <Pill tone="low" className="ml-1.5">Cần mua</Pill> : null}
+              {i.off ? <Pill tone="stock" className="ml-1.5">Đã tắt</Pill> : null}
+            </Td>
+            <Td r className="whitespace-nowrap">{fq(i.open)} {i.unit}</Td>
+            <Td r className={clsx('whitespace-nowrap', i.added ? 'font-semibold text-accent' : 'text-muted')}>{i.added ? `+${fq(i.added)} ${i.unit}` : '—'}</Td>
+            <Td r className={clsx('whitespace-nowrap', i.adjusted < 0 ? 'font-semibold text-danger' : i.adjusted > 0 ? 'text-accent' : 'text-muted')}>
+              {i.adjusted ? `${i.adjusted > 0 ? '+' : ''}${fq(i.adjusted)} ${i.unit}` : '—'}
+            </Td>
+            <Td r className="whitespace-nowrap font-bold">{fq(i.close)} {i.unit}</Td>
+            <Td r className={clsx('whitespace-nowrap', i.urgent ? 'font-semibold text-danger' : i.need_buy ? 'font-semibold text-warn' : '')}>
+              {i.days_left === null ? <span className="text-muted">—</span> : `~${nf.format(i.days_left)} ngày`}
+            </Td>
+            <Td r className="whitespace-nowrap text-muted">{fq(i.low)} {i.unit}</Td>
+            <Td r>
+              <Button size="sm" onClick={() => onEdit(i)}>Sửa</Button>
+            </Td>
+          </tr>
+        ))}
+      </tbody>
+    </Table>
   );
 }
 
@@ -332,7 +386,7 @@ function BatchRow({ b, actions }: { b: Batch; actions?: ReactNode }) {
   return (
     <div className={clsx('flex flex-col gap-1 px-3 py-2', b.void && 'text-muted')}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="w-20 text-muted">{dm(b.day)} {formatClock(Date.parse(b.created_at))}</span>
+        <span className="w-24 text-muted">{dm(b.day)} {formatClock(Date.parse(b.created_at))}</span>
         <span className={clsx('min-w-[160px] flex-1 font-semibold', b.void && 'line-through')}>{b.supplier}</span>
         <span className={clsx('font-semibold', b.void && 'line-through')}>{formatVnd(b.total)}</span>
         {b.void ? (
@@ -355,15 +409,14 @@ function BatchRow({ b, actions }: { b: Batch; actions?: ReactNode }) {
   );
 }
 
-function Buys({ onChanged }: { onChanged: () => void }) {
+function Buys({ q, onChanged }: { q: UseQueryResult<{ items: Batch[] }>; onChanged: () => void }) {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ['ing-buys'], queryFn: () => api<{ items: Batch[] }>('GET', '/ingredients/purchases') });
   const [voiding, setVoiding] = useState<Batch | null>(null);
   if (!q.data) return <EmptyState>{q.error ? errorMessage(q.error) : 'Đang tải…'}</EmptyState>;
-  if (!q.data.items.length) return <EmptyState>Chưa có phiếu nhập 7 ngày qua</EmptyState>;
+  if (!q.data.items.length) return <EmptyState>Không có phiếu nhập trong kỳ</EmptyState>;
   return (
     <>
-      <div className="flex flex-col divide-y divide-line rounded border border-line bg-surface">
+      <div className="flex flex-col divide-y divide-line">
         {q.data.items.map((b) => (
           <BatchRow
             key={b.batch_id}
@@ -411,7 +464,7 @@ function Debts({ onChanged }: { onChanged: () => void }) {
   if (!q.data.items.length) return <EmptyState>Không còn nợ nhà cung cấp</EmptyState>;
   return (
     <>
-      <div className="flex flex-col divide-y divide-line rounded border border-line bg-surface">
+      <div className="flex flex-col divide-y divide-line">
         {q.data.items.map((b) => (
           <BatchRow key={b.batch_id} b={b} actions={<Button size="sm" variant="primary" onClick={() => setPaying(b)}>Trả nợ</Button>} />
         ))}
@@ -462,8 +515,7 @@ function Check({ items, onDone }: { items: Ing[]; onDone: () => void }) {
   const filled = items.some((i) => (vals[i.id] ?? '') !== '');
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-2 rounded border border-line bg-surface p-3">
-        <div className="text-sm text-muted">Đếm/cân từng loại, gõ số thực tế. Chênh lệch = máy tính còn − thực tế.</div>
+      <div className="flex flex-col gap-2">
         {items.map((i) => {
           const v = vals[i.id] ?? '';
           const diff = v !== '' ? i.stock - pq(v) : null;

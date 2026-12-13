@@ -1,6 +1,7 @@
 # Ca làm việc & Đối soát két
 
 > Status: Draft | Priority: P0 | Depends on: payment.md
+> 13/12/2026 — Chủ dự án duyệt làm giống prototype: mức lệch két thành cài đặt (mặc định 20.000₫); QL chốt ca được ở Quản lý › Tiền & Két.
 
 ## Mở ca
 
@@ -68,7 +69,9 @@ Quản lý thấy đầy đủ:
 8. Phần còn lại = "Nộp chủ"
 9. Bấm "Xác nhận chốt ca"
 
-**Lệch quá 20.000₫ → máy báo chủ.**
+QL làm các bước trên ở POS (Ca của tôi) hoặc ngay trong thẻ Biên bản các ca ở Quản lý › Tiền & Két ([management-panel.md](../ui/management-panel.md)) — cùng quy tắc, cùng điều kiện chặn, xác nhận bằng PIN.
+
+**Lệch quá mức lệch két chấp nhận (Cài đặt › Hạn mức, mặc định 20.000₫, chỉ Chủ đổi) → máy báo chủ.**
 
 **Chưa chốt ca được nếu:**
 - Còn bàn chưa thanh toán
@@ -92,8 +95,8 @@ Bảng hiện tất cả ca:
 
 ### Mức lệch:
 - Khớp: OK (xanh)
-- Lệch ≤ 20.000₫: cảnh báo nhẹ (vàng)
-- Lệch > 20.000₫: báo chủ (đỏ)
+- Lệch ≤ mức lệch chấp nhận: cảnh báo nhẹ (vàng)
+- Lệch > mức lệch chấp nhận: báo chủ (đỏ)
 - 1 người thiếu nhiều ca liền: dấu hiệu gian lận
 
 ### Bồi thường:

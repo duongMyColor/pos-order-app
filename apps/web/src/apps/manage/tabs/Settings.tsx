@@ -1,41 +1,198 @@
 /**
- * Cài đặt — chỉ Chủ (ui/management-panel.md "Cài đặt"):
- *   Quán & ngân hàng QR (EP-64) · Menu & giá (EP-60, menu-pricing.md) · Phí nền tảng + chi phí cố định ·
- *   Thuế + số dư đầu quỹ (bookkeeping.md) · Giao diện Sáng/Tối/Theo máy (CLR-06, lưu trên từng máy).
- * Phân quyền nằm ở tab "NV" → "Vai trò & phân quyền". Máy in cấu hình trên Print Bridge (printing.md).
+ * Thẻ Cài đặt (ui/management-panel.md › Cài đặt):
+ *   CostCards — Chi phí cố định hằng tháng + dòng Phí nền tảng (chỉ Chủ, bookkeeping.md, delivery.md).
+ *              Thuế và Số dư đầu quỹ sửa ngay trong Sổ sách › Thuế / Số dư đầu (như prototype).
+ *   MenuCard — Menu & giá (EP-60, menu-pricing.md, quyền menu.price): thêm / sửa / xóa món (xóa mềm).
+ *   LimitsCard — Hạn mức: mức lệch két chấp nhận (shift-cashier.md "Mức lệch"; Chủ sửa, QL xem).
+ *   PaymentCard — Thanh toán & thiết bị: tài khoản QR, báo có, máy in, thuế trên hóa đơn (EP-64, chỉ Chủ), thiết bị (QL + Chủ).
+ *   ThemeCard — Giao diện Sáng/Tối/Theo máy (CLR-06, lưu trên từng máy), dạng 1 dòng gọn.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { useState } from 'react';
-import { buildVietQr, formatPermille, formatVnd, formatWeight, type Category, type MenuItem, type MenuUnit, type OptionGroup } from '@pos/shared';
-import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Seg, Switch, Tabs, toast } from '../../../design-system/components';
+import { useState, type ReactNode } from 'react';
+import { buildVietQr, formatDateTime, formatVnd, formatWeight, type Category, type MenuItem, type MenuUnit, type OptionGroup, type StoreInfo } from '@pos/shared';
+import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Seg, Switch, toast } from '../../../design-system/components';
 import { api, errorMessage } from '../../../shared/api';
 import { QrCode } from '../../../shared/qr';
 import { getTheme, setTheme, type ThemePref } from '../../../shared/theme';
+import { Panel } from '../sections/Panel';
+import { Tbl, Td, Th } from '../sections/config/table';
 import { can, useManage } from '../session';
 import { Card, IntInput, MoneyInput, PermilleInput, Section, Select, ToggleChips } from './form';
 
 const onErr = (e: unknown) => toast(errorMessage(e), 'danger');
+const useIsOwner = () => useManage((s) => s.session?.staff.base === 'owner');
 
-type Sub = 'store' | 'menu' | 'fees' | 'tax' | 'theme';
-
-export default function Settings() {
-  const isOwner = useManage((s) => s.session?.staff.base === 'owner');
-  const [tab, setTab] = useState<Sub>(isOwner ? 'store' : 'theme');
-  const tabs: Array<{ value: Sub; label: string }> = [
-    ...(isOwner ? [{ value: 'store' as const, label: 'Quán & ngân hàng' }] : []),
-    ...(can('menu.price') === 'yes' ? [{ value: 'menu' as const, label: 'Menu & giá' }] : []),
-    ...(isOwner ? [{ value: 'fees' as const, label: 'Phí app & chi phí' }, { value: 'tax' as const, label: 'Thuế & sổ' }] : []),
-    { value: 'theme', label: 'Giao diện' },
-  ];
+/** Cài đặt mục 4 (chỉ Chủ): Chi phí cố định hằng tháng + Phí nền tảng (1 dòng gọn). */
+export function CostCards() {
+  const q = useStore();
+  const st = q.data?.store;
   return (
-    <div className="flex flex-col gap-4">
-      <Tabs value={tab} onChange={setTab} tabs={tabs} />
-      {tab === 'store' ? <StoreTab /> : null}
-      {tab === 'menu' ? <MenuTab /> : null}
-      {tab === 'fees' ? <FeesTab /> : null}
-      {tab === 'tax' ? <TaxTab /> : null}
-      {tab === 'theme' ? <ThemeTab /> : null}
+    <Panel
+      title="Chi phí cố định hằng tháng"
+      why={[
+        'Tiền thuê nhà, lương, điện nước trả theo tháng. Máy chia 30 ngày để tính lãi ròng mỗi ngày.',
+        'Thuê 8 triệu + lương 21 triệu + điện nước 3 triệu + khác 1 triệu = 33 triệu/tháng → 1,1 triệu/ngày. Ngày nào lãi gộp dưới 1,1 triệu là lỗ.',
+      ]}
+    >
+      {st ? (
+        <>
+          <FixedCostForm key={st.id} st={st} />
+          <FeesRow key={`fee-${st.id}`} st={st} />
+        </>
+      ) : (
+        <EmptyState>{q.isLoading ? 'Đang tải…' : 'Không tải được cài đặt'}</EmptyState>
+      )}
+    </Panel>
+  );
+}
+
+/** Cài đặt mục 6: Menu & giá — sửa / xóa món cần menu.price; cột "Đang bán" (bật/tắt món) cần pos.soldOut. */
+export function MenuCard() {
+  const canEdit = can('menu.price') === 'yes';
+  const [itemForm, setItemForm] = useState<MenuItem | 'new' | null>(null);
+  const [cats, setCats] = useState(false);
+  const [opts, setOpts] = useState(false);
+  return (
+    <Panel
+      title="Menu & giá"
+      note={canEdit ? 'Thêm, sửa, xóa món và đơn vị bán. Lưu là có hiệu lực ngay trên POS; đơn đang mở giữ giá cũ. Mọi thay đổi đều ghi nhật ký (giá cũ → mới). Hết thịt mà chưa kịp quay thêm: tắt "Đang bán", POS hiện "Hết".' : 'Giá và món do chủ cửa hàng sửa. Hết thịt mà chưa kịp quay thêm: tắt "Đang bán", POS hiện "Hết". Tồn về 0 máy tự tắt, nhập thêm tự mở lại.'}
+      action={
+        !canEdit ? undefined : <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={() => setCats(true)}>Danh mục</Button>
+          <Button size="sm" onClick={() => setOpts(true)}>Tùy chọn</Button>
+          <Button variant="primary" onClick={() => setItemForm('new')}>+ Thêm món</Button>
+        </div>
+      }
+    >
+      <MenuTab itemForm={itemForm} setItemForm={setItemForm} cats={cats} setCats={setCats} opts={opts} setOpts={setOpts} />
+    </Panel>
+  );
+}
+
+/**
+ * Cài đặt › Hạn mức: mức lệch két chấp nhận (stores.cash_diff_limit, mặc định 20.000₫).
+ * Lệch đến mức này = lệch nhỏ (vàng, ghi lý do); lệch hơn → máy báo chủ (shift-cashier.md). Chủ sửa; Quản lý chỉ xem.
+ */
+export function LimitsCard() {
+  const isOwner = useIsOwner();
+  const own = useStore(isOwner);
+  const cat = useQuery({ queryKey: ['catalog'], queryFn: () => api<{ store: StoreInfo; items: MenuItem[] }>('GET', '/bootstrap'), enabled: !isOwner });
+  const value = isOwner ? own.data?.store.cash_diff_limit : cat.data?.store.cash_diff_limit;
+  return (
+    <Panel title="Hạn mức">
+      {isOwner && own.data ? (
+        <CashLimitForm key={own.data.store.cash_diff_limit} value={own.data.store.cash_diff_limit} />
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-label font-semibold uppercase text-muted">Mức lệch két chấp nhận (₫)</span>
+          <b className="text-md">{value == null ? '…' : formatVnd(value)}</b>
+        </div>
+      )}
+      <span className="text-xs text-muted">
+        Lệch két đến mức này coi là lệch nhỏ (ghi lý do, để ý nếu lặp lại); lệch hơn máy báo chủ.{' '}
+        {isOwner ? 'Đổi có hiệu lực ngay.' : 'Chỉ chủ cửa hàng đổi mục này.'} Hạn mức chi mỗi lần của từng vai trò: chỉnh ở Cài đặt › Phân quyền.
+      </span>
+    </Panel>
+  );
+}
+
+function CashLimitForm({ value }: { value: number }) {
+  const save = useSaveStore('Đã lưu mức lệch két');
+  const [v, setV] = useState<number | null>(value);
+  const dirty = v != null && v !== value;
+  return (
+    <Field label="Mức lệch két chấp nhận (₫)">
+      <div className="flex gap-2">
+        <div className="flex-1">
+          <MoneyInput value={v} onChange={setV} />
+        </div>
+        {dirty ? (
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({ cash_diff_limit: v })}>
+            Lưu
+          </Button>
+        ) : null}
+      </div>
+    </Field>
+  );
+}
+
+/** Cài đặt mục 8: Thanh toán & thiết bị — dạng dòng gọn như prototype; chi tiết ngân hàng (chỉ Chủ), thiết bị (QL + Chủ). */
+export function PaymentCard({ devices }: { devices: ReactNode }) {
+  const isOwner = useIsOwner();
+  return (
+    <Panel title="Thanh toán & thiết bị">
+      {isOwner ? <StoreSummary /> : <p className="m-0 text-sm text-muted">Chỉ chủ cửa hàng xem và đổi tài khoản ngân hàng, thuế. Quản lý kiểm tra được máy in ở danh sách thiết bị.</p>}
+      {devices}
+    </Panel>
+  );
+}
+
+/** Cài đặt mục 9: Giao diện (CLR-06, lưu trên từng máy) — 1 dòng gọn. */
+export function ThemeCard() {
+  const [pref, setPref] = useState<ThemePref>(getTheme());
+  return (
+    <section className="flex flex-wrap items-center justify-between gap-3 rounded border border-line bg-surface px-4 py-3">
+      <div className="flex min-w-0 flex-col">
+        <h3 className="m-0 font-display text-md font-bold">Giao diện</h3>
+        <span className="text-xs text-muted">Lưu riêng trên máy này. Mặc định: Sáng.</span>
+      </div>
+      <div className="w-full max-w-[360px]">
+        <Seg value={pref} onChange={(v) => (setTheme(v), setPref(v))} options={[{ value: 'light', label: 'Sáng' }, { value: 'dark', label: 'Tối' }, { value: 'system', label: 'Theo máy' }]} />
+      </div>
+    </section>
+  );
+}
+
+/** Tên ngắn ngân hàng theo BIN (NAPAS) cho dòng "Tài khoản nhận VietQR". */
+const BANKS: Record<string, string> = {
+  '970436': 'Vietcombank', '970407': 'Techcombank', '970422': 'MB', '970415': 'VietinBank', '970418': 'BIDV', '970405': 'Agribank',
+  '970432': 'VPBank', '970423': 'TPBank', '970416': 'ACB', '970403': 'Sacombank', '970437': 'HDBank', '970441': 'VIB', '970443': 'SHB', '970448': 'OCB',
+};
+
+function StoreSummary() {
+  const q = useStore();
+  const dev = useQuery({ queryKey: ['devices'], queryFn: () => api<{ items: Array<{ kind: string; revoked_at: string | null; last_seen_at: string | null }> }>('GET', '/devices') });
+  const [open, setOpen] = useState(false);
+  const st = q.data?.store;
+  if (!st) return <EmptyState>{q.isLoading ? 'Đang tải…' : 'Không tải được cài đặt'}</EmptyState>;
+  const feed = q.data?.bank_feed_last_at;
+  const bridges = (dev.data?.items ?? []).filter((d) => d.kind === 'print_bridge' && !d.revoked_at);
+  const lastSeen = Math.max(0, ...bridges.map((d) => (d.last_seen_at ? Date.parse(d.last_seen_at) : 0)));
+  const printerOn = lastSeen > Date.now() - 10 * 60_000;
+  const row = 'flex items-center justify-between gap-2';
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className={row}>
+        <span>Tài khoản nhận VietQR</span>
+        {st.bank_account ? (
+          <b className="text-right">
+            {(st.bank_bin && BANKS[st.bank_bin]) || st.bank_account_name || 'Ngân hàng'} ••• {st.bank_account.slice(-4)}
+          </b>
+        ) : (
+          <Pill tone="low">Chưa cài</Pill>
+        )}
+      </div>
+      <div className={row}>
+        <span>Báo có tự động</span>
+        {feed ? <Pill tone="ready" className="whitespace-nowrap">Đã nhận · {formatDateTime(Date.parse(feed))}</Pill> : <Pill tone="low">Chưa nhận báo có nào</Pill>}
+      </div>
+      <div className={row}>
+        <span>Máy in quầy (hóa đơn + phiếu chặt)</span>
+        {!bridges.length ? <Pill tone="low">Chưa ghép</Pill> : printerOn ? <Pill tone="ready">Đang chạy</Pill> : <Pill tone="danger">Mất kết nối</Pill>}
+      </div>
+      <div className={row}>
+        <span>Thuế VAT trên hóa đơn</span>
+        <span className="text-right">Tắt</span>
+      </div>
+      <div className="mt-1">
+        <Button size="sm" onClick={() => setOpen(true)}>Sửa thông tin quán & ngân hàng</Button>
+      </div>
+      {open ? (
+        <Modal wide title="Thông tin quán & tài khoản nhận QR" onClose={() => setOpen(false)}>
+          <StoreForm key={st.id} st={st} />
+        </Modal>
+      ) : null}
     </div>
   );
 }
@@ -64,10 +221,11 @@ interface StoreSettings {
   opening_bank: number | null;
   books_start: string | null;
   locked_until: string | null;
+  cash_diff_limit: number;
 }
 
-function useStore() {
-  return useQuery({ queryKey: ['settings-store'], queryFn: async () => (await api<{ store: StoreSettings }>('GET', '/settings/store')).store });
+function useStore(enabled = true) {
+  return useQuery({ queryKey: ['settings-store'], queryFn: () => api<{ store: StoreSettings; bank_feed_last_at: string | null }>('GET', '/settings/store'), enabled });
 }
 function useSaveStore(msg = 'Đã lưu') {
   const qc = useQueryClient();
@@ -75,18 +233,12 @@ function useSaveStore(msg = 'Đã lưu') {
     mutationFn: (patch: Partial<StoreSettings>) => api<{ store: StoreSettings }>('PATCH', '/settings/store', patch),
     onSuccess: (r) => {
       toast(msg);
-      qc.setQueryData(['settings-store'], r.store);
+      qc.setQueryData(['settings-store'], (old: { store: StoreSettings; bank_feed_last_at: string | null } | undefined) => ({ bank_feed_last_at: null, ...old, store: r.store }));
+      void qc.invalidateQueries({ queryKey: ['catalog'] });
       if (r.store.name) useManage.setState({ storeName: r.store.name });
     },
     onError: onErr,
   });
-}
-
-function StoreTab() {
-  const q = useStore();
-  if (q.isLoading) return <EmptyState>Đang tải…</EmptyState>;
-  if (!q.data) return <EmptyState>Không tải được cài đặt</EmptyState>;
-  return <StoreForm key={q.data.id} st={q.data} />;
 }
 
 function StoreForm({ st }: { st: StoreSettings }) {
@@ -160,117 +312,45 @@ function StoreForm({ st }: { st: StoreSettings }) {
   );
 }
 
-// ================================================================= Phí nền tảng + chi phí cố định
-function FeesTab() {
-  const q = useStore();
-  if (!q.data) return <EmptyState>{q.isLoading ? 'Đang tải…' : 'Không tải được cài đặt'}</EmptyState>;
-  return <FeesForm key={q.data.id} st={q.data} />;
-}
-
-function FeesForm({ st }: { st: StoreSettings }) {
-  const save = useSaveStore();
+/** Phí nền tảng (delivery.md): 1 dòng gọn dưới Chi phí cố định — % GrabFood / ShopeeFood thu trên mỗi đơn app. */
+function FeesRow({ st }: { st: StoreSettings }) {
+  const save = useSaveStore('Đã lưu phí nền tảng');
   const [fee, setFee] = useState(st.app_fee);
+  const dirty = fee.GrabFood !== st.app_fee.GrabFood || fee.ShopeeFood !== st.app_fee.ShopeeFood;
+  return (
+    <div className="flex flex-wrap items-end gap-3 border-t border-line pt-3">
+      <div className="flex min-w-[200px] flex-[1_1_220px] flex-col gap-0.5">
+        <b>Phí nền tảng</b>
+        <span className="text-xs text-muted">Phần trăm GrabFood / ShopeeFood thu trên mỗi đơn app, trừ vào doanh thu app.</span>
+      </div>
+      <div className="w-40">
+        <Field label="GrabFood"><PermilleInput value={fee.GrabFood} onChange={(v) => setFee((x) => ({ ...x, GrabFood: v ?? 0 }))} /></Field>
+      </div>
+      <div className="w-40">
+        <Field label="ShopeeFood"><PermilleInput value={fee.ShopeeFood} onChange={(v) => setFee((x) => ({ ...x, ShopeeFood: v ?? 0 }))} /></Field>
+      </div>
+      <Button disabled={!dirty || save.isPending} onClick={() => save.mutate({ app_fee: fee })}>Lưu phí</Button>
+    </div>
+  );
+}
+
+function FixedCostForm({ st }: { st: StoreSettings }) {
+  const save = useSaveStore('Đã lưu chi phí cố định');
   const [fc, setFc] = useState(st.fixed_cost);
-  const total = fc.rent + fc.salary + fc.util + fc.other;
+  const perDay = Math.round((st.fixed_cost.rent + st.fixed_cost.salary + st.fixed_cost.util + st.fixed_cost.other) / 30);
   return (
-    <div className="flex flex-col gap-4">
-      <Section title="Phí nền tảng (delivery.md)">
-        <Card className="grid grid-cols-2 gap-3">
-          <Field label="GrabFood"><PermilleInput value={fee.GrabFood} onChange={(v) => setFee((x) => ({ ...x, GrabFood: v ?? 0 }))} /></Field>
-          <Field label="ShopeeFood"><PermilleInput value={fee.ShopeeFood} onChange={(v) => setFee((x) => ({ ...x, ShopeeFood: v ?? 0 }))} /></Field>
-        </Card>
-      </Section>
-      <Section title="Chi phí cố định / tháng">
-        <Card className="grid grid-cols-2 gap-3">
-          <Field label="Mặt bằng"><MoneyInput value={fc.rent} onChange={(v) => setFc((x) => ({ ...x, rent: v ?? 0 }))} /></Field>
-          <Field label="Lương"><MoneyInput value={fc.salary} onChange={(v) => setFc((x) => ({ ...x, salary: v ?? 0 }))} /></Field>
-          <Field label="Điện nước"><MoneyInput value={fc.util} onChange={(v) => setFc((x) => ({ ...x, util: v ?? 0 }))} /></Field>
-          <Field label="Khác"><MoneyInput value={fc.other} onChange={(v) => setFc((x) => ({ ...x, other: v ?? 0 }))} /></Field>
-          <div className="col-span-2 text-sm text-muted">
-            Tổng {formatVnd(total)}/tháng ≈ {formatVnd(Math.round(total / 30))}/ngày (trừ vào lãi ròng ước tính)
-          </div>
-        </Card>
-      </Section>
-      <Button variant="primary" size="lg" disabled={save.isPending} onClick={() => save.mutate({ app_fee: fee, fixed_cost: fc })}>Lưu</Button>
+    <div className="flex flex-col gap-3">
+      <span className="text-sm text-muted">
+        Máy chia theo số ngày để trừ vào lãi mỗi ngày (Lãi ròng). Tháng nào chủ đã ghi khoản thực chi ở 📒 Sổ sách thì Sổ sách dùng số thực chi. Lương trả theo tháng ghi ở đây, không ghi thêm vào Sổ chi. Hiện tại: <b className="text-fg">{formatVnd(perDay)}/ngày</b>.
+      </span>
+      <div className="grid grid-cols-4 gap-3 max-[900px]:grid-cols-2 max-[520px]:grid-cols-1">
+        <Field label="Thuê mặt bằng" hint="Tiền nhà mỗi tháng"><MoneyInput value={fc.rent} onChange={(v) => setFc((x) => ({ ...x, rent: v ?? 0 }))} /></Field>
+        <Field label="Lương nhân viên" hint="Tổng lương cả quán mỗi tháng"><MoneyInput value={fc.salary} onChange={(v) => setFc((x) => ({ ...x, salary: v ?? 0 }))} /></Field>
+        <Field label="Điện, nước, internet" hint="Ước tính mỗi tháng"><MoneyInput value={fc.util} onChange={(v) => setFc((x) => ({ ...x, util: v ?? 0 }))} /></Field>
+        <Field label="Khác" hint="Bảo trì, phí phần mềm… (lò, tủ ghi ở Sổ sách › Tài sản)"><MoneyInput value={fc.other} onChange={(v) => setFc((x) => ({ ...x, other: v ?? 0 }))} /></Field>
+      </div>
+      <Button variant="primary" block disabled={save.isPending} onClick={() => save.mutate({ fixed_cost: fc })}>Lưu chi phí cố định</Button>
     </div>
-  );
-}
-
-// ================================================================= Thuế + số dư đầu quỹ
-function TaxTab() {
-  const q = useStore();
-  if (!q.data) return <EmptyState>{q.isLoading ? 'Đang tải…' : 'Không tải được cài đặt'}</EmptyState>;
-  return (
-    <div className="flex flex-col gap-6">
-      <TaxForm key={`tax-${q.data.id}`} st={q.data} />
-      <OpeningForm key={`op-${q.data.id}-${q.data.books_start ?? ''}`} st={q.data} />
-    </div>
-  );
-}
-
-function TaxForm({ st }: { st: StoreSettings }) {
-  const save = useSaveStore();
-  const [f, setF] = useState({ tax_rate: st.tax_rate, tax_vat: st.tax_vat, tax_pit: st.tax_pit, tax_threshold: st.tax_threshold, tax_ex_app: st.tax_ex_app, tax_mode: st.tax_mode });
-  return (
-    <Section title="Thuế (bookkeeping.md mục 5)">
-      <Card className="flex flex-col gap-3">
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="GTGT"><PermilleInput value={f.tax_vat} onChange={(v) => setF((x) => ({ ...x, tax_vat: v ?? 0 }))} /></Field>
-          <Field label="TNCN"><PermilleInput value={f.tax_pit} onChange={(v) => setF((x) => ({ ...x, tax_pit: v ?? 0 }))} /></Field>
-        </div>
-        <div className="text-sm text-muted">Tổng tỷ lệ: {formatPermille(f.tax_vat + f.tax_pit)}</div>
-        <Field label="Ngưỡng doanh thu năm"><MoneyInput value={f.tax_threshold} onChange={(v) => setF((x) => ({ ...x, tax_threshold: v ?? 0 }))} /></Field>
-        <Field label="Cách tính">
-          <Seg value={f.tax_mode} onChange={(v) => setF((x) => ({ ...x, tax_mode: v }))} options={[{ value: 'all', label: 'Toàn bộ doanh thu' }, { value: 'over', label: 'Chỉ phần vượt ngưỡng' }]} />
-        </Field>
-        <label className="flex items-center justify-between gap-2">
-          <span>Không tính đơn app vào doanh thu chịu thuế</span>
-          <Switch checked={f.tax_ex_app} label="Không tính đơn app" onChange={(v) => setF((x) => ({ ...x, tax_ex_app: v }))} />
-        </label>
-        <Field label="Thuế ước tính (báo cáo nhanh)"><PermilleInput value={f.tax_rate} onChange={(v) => setF((x) => ({ ...x, tax_rate: v ?? 0 }))} /></Field>
-        <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(f)}>Lưu thuế</Button>
-      </Card>
-    </Section>
-  );
-}
-
-function OpeningForm({ st }: { st: StoreSettings }) {
-  const qc = useQueryClient();
-  const first = st.opening_cash == null && st.opening_bank == null && st.books_start == null;
-  const [cash, setCash] = useState<number | null>(st.opening_cash);
-  const [bank, setBank] = useState<number | null>(st.opening_bank);
-  const [start, setStart] = useState(st.books_start ?? '');
-  const [reason, setReason] = useState('');
-  const m = useMutation({
-    mutationFn: () => api<{ store: StoreSettings }>('PATCH', '/settings/opening', { opening_cash: cash ?? 0, opening_bank: bank ?? 0, books_start: start, reason: reason.trim() || undefined }),
-    onSuccess: (r) => (toast('Đã lưu số dư đầu quỹ'), qc.setQueryData(['settings-store'], r.store)),
-    onError: onErr,
-  });
-  const ok = !!start && (first || reason.trim().length > 0);
-  return (
-    <Section title="Số dư đầu quỹ">
-      <Card className="flex flex-col gap-3">
-        {!first ? <InfoBox tone="warn">Sửa số dư đầu quỹ ảnh hưởng toàn bộ Sổ quỹ — bắt buộc ghi lý do, có ghi nhật ký.</InfoBox> : <InfoBox>Nhập 1 lần khi bắt đầu dùng sổ.</InfoBox>}
-        <Field label="Ngày bắt đầu dùng sổ"><Input type="date" value={start} onChange={(e) => setStart(e.target.value)} /></Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Tiền mặt (két)"><MoneyInput value={cash} onChange={setCash} /></Field>
-          <Field label="Ngân hàng"><MoneyInput value={bank} onChange={setBank} /></Field>
-        </div>
-        {!first ? <Field label="Lý do sửa (bắt buộc)"><Input value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} /></Field> : null}
-        <Button variant="primary" disabled={!ok || m.isPending} onClick={() => m.mutate()}>{first ? 'Lưu số dư đầu' : 'Sửa số dư đầu'}</Button>
-      </Card>
-    </Section>
-  );
-}
-
-// ================================================================= Giao diện (CLR-06)
-function ThemeTab() {
-  const [pref, setPref] = useState<ThemePref>(getTheme());
-  return (
-    <Section title="Giao diện (máy này)">
-      <Seg value={pref} onChange={(v) => (setTheme(v), setPref(v))} options={[{ value: 'light', label: 'Sáng' }, { value: 'dark', label: 'Tối' }, { value: 'system', label: 'Theo máy' }]} />
-      <div className="text-sm text-muted">Lưu riêng trên từng thiết bị. Mặc định: Sáng.</div>
-    </Section>
   );
 }
 
@@ -313,81 +393,114 @@ function useMenuMutation<T>(fn: (v: T) => Promise<unknown>, msg: string, after?:
   });
 }
 
-function MenuTab() {
+function MenuTab({ itemForm, setItemForm, cats, setCats, opts, setOpts }: {
+  itemForm: MenuItem | 'new' | null;
+  setItemForm: (v: MenuItem | 'new' | null) => void;
+  cats: boolean;
+  setCats: (v: boolean) => void;
+  opts: boolean;
+  setOpts: (v: boolean) => void;
+}) {
+  const qc = useQueryClient();
   const q = useMenu();
-  const [cat, setCat] = useState<string>('all');
-  const [itemForm, setItemForm] = useState<MenuItem | 'new' | null>(null);
   const [unitForm, setUnitForm] = useState<{ item: MenuItem; unit: AdminUnit | null } | null>(null);
-  const [cats, setCats] = useState(false);
-  const [opts, setOpts] = useState(false);
+  const [delItem, setDelItem] = useState<MenuItem | null>(null);
+  const canSoldOut = can('pos.soldOut') === 'yes';
+  const canEdit = can('menu.price') === 'yes';
+  // Công tắc "Đang bán" = bật/tắt hết món (EP pos.soldOut, cùng API với Kho › Báo hết món).
+  const avail = useMutation({
+    mutationFn: ({ id, available }: { id: string; available: boolean }) => api('PATCH', `/menu/items/${id}/availability`, { available }),
+    onSuccess: (_r, x) => {
+      toast(x.available ? 'Đã bật bán' : 'Đã tắt — POS hiện Hết');
+      void qc.invalidateQueries({ queryKey: ['menu-admin'] });
+      void qc.invalidateQueries({ queryKey: ['catalog'] });
+    },
+    onError: onErr,
+  });
   if (q.isLoading) return <EmptyState>Đang tải…</EmptyState>;
   if (!q.data) return <EmptyState>Không tải được menu</EmptyState>;
   const m = q.data;
-  const items = m.items.filter((i) => cat === 'all' || i.category_id === cat);
   const prodName = (id: string) => m.products.find((p) => p.id === id)?.name ?? id;
   return (
-    <div className="flex flex-col gap-3">
-      <InfoBox>Chỉ chủ sửa giá. Lưu là có hiệu lực ngay trên POS; đơn đang mở giữ giá cũ. Mọi lần đổi giá đều ghi nhật ký (cũ → mới).</InfoBox>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="primary" onClick={() => setItemForm('new')}>+ Món</Button>
-        <Button size="sm" onClick={() => setCats(true)}>Danh mục</Button>
-        <Button size="sm" onClick={() => setOpts(true)}>Tùy chọn</Button>
-      </div>
-      <Seg value={cat} onChange={setCat} options={[{ value: 'all', label: 'Tất cả' }, ...m.categories.map((c) => ({ value: c.id, label: c.name }))]} />
-      {!items.length ? <EmptyState>Chưa có món</EmptyState> : null}
-      {items.map((i) => {
-        const units = m.units.filter((u) => u.item_id === i.id);
-        return (
-          <Card key={i.id}>
-            <div className="mb-2 flex flex-wrap items-center gap-2">
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2 font-semibold">
-                  {i.name}
-                  {!i.available ? <Pill tone="danger">Hết</Pill> : null}
-                </div>
-                <div className="text-sm text-muted">
-                  {m.categories.find((c) => c.id === i.category_id)?.name ?? '—'} · Trạm {m.stations.find((s) => s.id === i.station_id)?.name ?? 'không in bếp'}
-                  {i.option_group_ids.length ? ` · ${i.option_group_ids.map((g) => m.option_groups.find((x) => x.id === g)?.name).filter(Boolean).join(', ')}` : ''}
-                </div>
-              </div>
-              <Button size="sm" onClick={() => setItemForm(i)}>Sửa món</Button>
-              <Button size="sm" onClick={() => setUnitForm({ item: i, unit: null })}>+ Đơn vị</Button>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[520px] border-collapse text-left">
-                <thead>
-                  <tr className="text-label uppercase text-muted">
-                    <th className="py-1">Đơn vị</th>
-                    <th className="py-1 text-right">Quầy</th>
-                    {SOURCES.map((s) => <th key={s} className="py-1 text-right">{s}</th>)}
-                    <th className="py-1 pl-3">Trừ kho</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {units.map((u) => (
-                    <tr key={u.id} className="cursor-pointer border-t border-line hover:bg-surface-2" onClick={() => setUnitForm({ item: i, unit: u })}>
-                      <td className="py-1.5">
-                        {u.name}
-                        {i.default_unit_id === u.id ? <span className="ml-1 text-xs text-muted">(mặc định)</span> : null}
-                      </td>
-                      <td className="py-1.5 text-right font-semibold">{formatVnd(u.price)}</td>
-                      {SOURCES.map((s) => (
-                        <td key={s} className={clsx('py-1.5 text-right', u.channel_prices[s] == null && 'text-muted')}>{u.channel_prices[s] != null ? formatVnd(u.channel_prices[s]!) : 'giá quầy'}</td>
-                      ))}
-                      <td className="py-1.5 pl-3 text-sm text-muted">{u.stock.length ? u.stock.map((x) => `${prodName(x.product_id)} ${formatWeight(x.grams)}`).join(' + ') : '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
-        );
-      })}
-      {itemForm ? <ItemForm menu={m} item={itemForm === 'new' ? null : itemForm} defaultCat={cat === 'all' ? m.categories[0]?.id : cat} onClose={() => setItemForm(null)} /> : null}
+    <>
+      {!m.items.length ? (
+        <EmptyState>Chưa có món</EmptyState>
+      ) : (
+        <Tbl minWidth={700}>
+          <thead>
+            <tr>
+              <Th>Món</Th>
+              <Th>Giá theo đơn vị</Th>
+              <Th>Đang bán</Th>
+              <Th />
+            </tr>
+          </thead>
+          <tbody>
+            {m.items.map((i) => {
+              const units = m.units.filter((u) => u.item_id === i.id);
+              return (
+                <tr key={i.id}>
+                  <Td>
+                    <b>{i.name}</b>
+                    <div className="text-xs text-muted">
+                      {m.categories.find((c) => c.id === i.category_id)?.name ?? '—'}
+                      {i.option_group_ids.length ? ` · ${i.option_group_ids.map((g) => m.option_groups.find((x) => x.id === g)?.name).filter(Boolean).join(', ')}` : ''}
+                    </div>
+                  </Td>
+                  <Td>
+                    <div className="flex flex-wrap gap-1.5">
+                      {units.map((u) => {
+                        const ch = SOURCES.filter((src) => u.channel_prices[src] != null).map((src) => `${src} ${formatVnd(u.channel_prices[src]!)}`);
+                        const stock = u.stock.map((x) => `${prodName(x.product_id)} ${formatWeight(x.grams)}`);
+                        return (
+                          <button
+                            key={u.id}
+                            type="button"
+                            title={[...ch, stock.length ? `Trừ kho: ${stock.join(' + ')}` : ''].filter(Boolean).join('\n') || 'Sửa đơn vị'}
+                            disabled={!canEdit}
+                            onClick={() => setUnitForm({ item: i, unit: u })}
+                            className={clsx('flex min-w-[92px] flex-col rounded-[8px] border bg-surface-2 px-2.5 py-1 text-left leading-tight hover:border-accent', i.default_unit_id === u.id ? 'border-muted' : 'border-line')}
+                          >
+                            <span className="text-[11.5px] text-muted">{u.name}</span>
+                            <b className="text-sm">{formatVnd(u.price)}</b>
+                          </button>
+                        );
+                      })}
+                      {canEdit ? (
+                        <button type="button" onClick={() => setUnitForm({ item: i, unit: null })} className="min-h-[42px] rounded-[8px] border border-dashed border-line px-2.5 text-sm text-muted hover:border-accent hover:text-fg">
+                          + Đơn vị
+                        </button>
+                      ) : null}
+                    </div>
+                  </Td>
+                  <Td>
+                    {canSoldOut ? (
+                      <Switch checked={i.available} label={`Đang bán ${i.name}`} onChange={(v) => avail.mutate({ id: i.id, available: v })} />
+                    ) : (
+                      <Pill tone={i.available ? 'ready' : 'danger'}>{i.available ? 'Đang bán' : 'Hết'}</Pill>
+                    )}
+                  </Td>
+                  <Td r>
+                    {canEdit ? (
+                      <span className="inline-flex gap-1.5">
+                        <Button size="sm" onClick={() => setItemForm(i)}>Sửa</Button>
+                        <Button size="sm" variant="danger" onClick={() => setDelItem(i)}>Xóa</Button>
+                      </span>
+                    ) : null}
+                  </Td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </Tbl>
+      )}
+      <span className="text-sm text-muted">Bấm vào ô giá để sửa giá quầy, giá GrabFood/ShopeeFood và quy đổi trừ kho của đơn vị đó.</span>
+      {itemForm ? <ItemForm menu={m} item={itemForm === 'new' ? null : itemForm} defaultCat={m.categories[0]?.id} onClose={() => setItemForm(null)} /> : null}
+      {delItem ? <DeleteItem item={delItem} onClose={() => setDelItem(null)} /> : null}
       {unitForm ? <UnitForm menu={m} item={unitForm.item} unit={unitForm.unit} onClose={() => setUnitForm(null)} /> : null}
       {cats ? <CategoriesModal menu={m} onClose={() => setCats(false)} /> : null}
       {opts ? <OptionsModal menu={m} onClose={() => setOpts(false)} /> : null}
-    </div>
+    </>
   );
 }
 
@@ -450,6 +563,30 @@ function ItemForm({ menu, item, defaultCat, onClose }: { menu: MenuResp; item: M
             <div className="text-sm text-muted">Quy đổi trừ kho: thêm sau trong "Sửa đơn vị".</div>
           </>
         ) : null}
+      </div>
+    </Modal>
+  );
+}
+
+/** Xóa món (xóa mềm): món biến khỏi menu và POS, hóa đơn cũ vẫn giữ tên món. Lý do không bắt buộc, ghi nhật ký. */
+function DeleteItem({ item, onClose }: { item: MenuItem; onClose: () => void }) {
+  const [reason, setReason] = useState('');
+  const del = useMenuMutation(() => api('DELETE', `/menu/items/${item.id}${reason.trim() ? `?reason=${encodeURIComponent(reason.trim())}` : ''}`), `Đã xóa ${item.name}`, onClose);
+  return (
+    <Modal
+      title={`Xóa món · ${item.name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Không xóa</Button>
+          <Button variant="danger" className="flex-1" disabled={del.isPending} onClick={() => del.mutate(undefined)}>Xóa món</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <InfoBox tone="warn">Món sẽ biến khỏi menu và máy POS. Hóa đơn, báo cáo cũ vẫn giữ tên món. Muốn tạm ngưng bán thì tắt "Đang bán" thay vì xóa.</InfoBox>
+        <Field label="Lý do (không bắt buộc)"><Input autoFocus value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} placeholder="VD: bỏ món khỏi thực đơn" /></Field>
+        <span className="text-xs text-muted">Lần xóa được ghi vào nhật ký.</span>
       </div>
     </Modal>
   );

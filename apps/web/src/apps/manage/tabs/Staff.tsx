@@ -1,17 +1,18 @@
 /**
  * Nhân viên (ui/management-panel.md "Nhân viên", features/auth-permissions.md "Quản lý tài khoản", "Quản lý vai trò").
  * - Danh sách NV + vai trò, tạo / sửa / khóa TK (staff.create), đặt lại PIN (chỉ Chủ), lịch sử đăng nhập.
- * - Vai trò & bảng phân quyền (chỉ Chủ — EP-63): tạo, sao chép, đổi tên, xóa, sửa ma trận, so sánh 2 vai trò.
+ * - Vai trò & bảng phân quyền (chỉ Chủ — EP-63): tạo, sao chép, đổi tên, xóa, sửa ma trận, bảng so sánh tất cả vai trò.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { useMemo, useState } from 'react';
-import { formatDateTime, formatVnd, PERMISSIONS, type PermDef, type PermMatrix, type PermValue } from '@pos/shared';
-import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Seg, Switch, Tabs, toast } from '../../../design-system/components';
+import { formatDateTime, formatVnd, PERM_FIXED, PERM_GROUPS, type PermDef, type PermMatrix, type PermValue } from '@pos/shared';
+import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Seg, Switch, toast } from '../../../design-system/components';
 import { api, errorMessage } from '../../../shared/api';
 import { can, useManage } from '../session';
-import Attendance from './Attendance';
-import { Card, MoneyInput, Section, Select } from './form';
+import { Panel } from '../sections/Panel';
+import { Tbl, Td, Th } from '../sections/config/table';
+import { MoneyInput, Select } from './form';
 
 interface StaffRow {
   id: string;
@@ -37,33 +38,30 @@ interface RoleLite {
 interface RoleFull extends RoleLite {
   permissions: PermMatrix;
   staff_count: number;
+  staff_names?: string[];
   deletable: boolean;
 }
 
-const BASE_LABEL: Record<string, string> = { owner: 'Chủ', manager: 'Quản lý', staff: 'Nhân viên', none: 'Không đăng nhập' };
-const GROUP_LABEL: Record<PermDef['group'], string> = { pos: 'Bán hàng', cash: 'Tiền & két', stock: 'Kho', promo: 'Menu & khuyến mãi', report: 'Báo cáo', staff: 'Nhân sự & cài đặt' };
+const BASE_LABEL: Record<string, string> = { owner: 'Toàn quyền', manager: 'Giao diện Quản lý (4 mục)', staff: 'Giao diện NV order (3 mục)', none: 'Chỉ chấm công' };
 const SHIFTS = ['Sáng', 'Chiều', 'Cả ngày'];
 
 const onErr = (e: unknown) => toast(errorMessage(e), 'danger');
 
+/**
+ * Cài đặt mục 2–3 (ui/management-panel.md v0.2): thẻ "Tài khoản" (QL + Chủ) và thẻ "Phân quyền" (chỉ Chủ).
+ * Chấm công là thẻ riêng (tabs/Attendance.tsx).
+ */
 export default function Staff() {
   const isOwner = useManage((s) => s.session?.staff.base === 'owner');
-  const canClock = can('staff.clock') === 'yes';
-  const [tab, setTab] = useState<'staff' | 'clock' | 'roles'>('staff');
-  const tabs: Array<{ value: 'staff' | 'clock' | 'roles'; label: string }> = [
-    { value: 'staff', label: 'Nhân viên' },
-    ...(canClock ? [{ value: 'clock' as const, label: 'Chấm công' }] : []),
-    ...(isOwner ? [{ value: 'roles' as const, label: 'Vai trò & phân quyền' }] : []),
-  ];
   return (
-    <div className="flex flex-col gap-4">
-      {tabs.length > 1 ? <Tabs value={tab} onChange={setTab} tabs={tabs} /> : null}
-      {tab === 'clock' && canClock ? <Attendance /> : tab === 'roles' && isOwner ? <Roles /> : <StaffList />}
-    </div>
+    <>
+      <StaffList />
+      {isOwner ? <Roles /> : null}
+    </>
   );
 }
 
-// ================================================================= Nhân viên
+// ================================================================= Tài khoản
 function StaffList() {
   const qc = useQueryClient();
   const isOwner = useManage((s) => s.session?.staff.base === 'owner');
@@ -78,47 +76,84 @@ function StaffList() {
     onSuccess: (_r, x) => (toast(x.locked ? 'Đã khóa tài khoản' : 'Đã mở khóa'), void qc.invalidateQueries({ queryKey: ['staff'] })),
     onError: onErr,
   });
-  if (q.isLoading) return <EmptyState>Đang tải…</EmptyState>;
-  if (!q.data) return <EmptyState>Không tải được danh sách NV</EmptyState>;
+  const setRole = useMutation({
+    mutationFn: (x: { id: string; role_id: string }) => api('PATCH', `/staff/${x.id}`, { role_id: x.role_id }),
+    onSuccess: () => (toast('Đã đổi vai trò'), void qc.invalidateQueries({ queryKey: ['staff'] }), void qc.invalidateQueries({ queryKey: ['roles'] })),
+    onError: onErr,
+  });
   const editableByMe = (x: StaffRow) => canEdit && (isOwner || (x.base !== 'owner' && x.base !== 'manager'));
+  const allowedRoles = (q.data?.roles ?? []).filter((r) => isOwner || (r.base !== 'owner' && r.base !== 'manager'));
   return (
-    <Section title={`Nhân viên (${q.data.items.length})`} action={canEdit ? <Button size="sm" variant="primary" onClick={() => setEdit('new')}>+ Thêm NV</Button> : null}>
-      <div className="flex flex-col divide-y divide-line rounded border border-line bg-surface">
-        {q.data.items.map((x) => (
-          <div key={x.id} className={clsx('flex flex-wrap items-center gap-3 px-3 py-2.5', (!x.active || x.locked) && 'opacity-70')}>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2 font-semibold">
-                {x.name}
-                <span className="font-normal text-muted">· {x.role_name}</span>
-                {x.locked ? <Pill tone="danger">Đã khóa</Pill> : null}
-                {!x.active ? <Pill tone="served">Nghỉ việc</Pill> : null}
-                {x.pin_locked_until ? <Pill tone="low">Sai PIN — khóa tạm</Pill> : null}
-                {x.login && !x.has_pin ? <Pill tone="low">Chưa có PIN</Pill> : null}
-                {!x.login ? <Pill tone="stock">Không đăng nhập</Pill> : null}
-              </div>
-              <div className="text-sm text-muted">
-                {x.phone ?? 'Chưa có SĐT'}
-                {x.shift ? ` · Ca ${x.shift}` : ''}
-                {x.last_login ? ` · Đăng nhập ${formatDateTime(Date.parse(x.last_login))}` : ''}
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="ghost" onClick={() => setLogsFor(x)}>Lịch sử</Button>
-              {editableByMe(x) ? <Button size="sm" onClick={() => setEdit(x)}>Sửa</Button> : null}
-              {isOwner && x.login ? <Button size="sm" onClick={() => setPinFor(x)}>Đặt lại PIN</Button> : null}
-              {editableByMe(x) && x.id !== meId ? (
-                <Button size="sm" variant={x.locked ? 'default' : 'danger'} disabled={lock.isPending} onClick={() => (x.locked || confirm(`Khóa tài khoản ${x.name}? NV sẽ bị đăng xuất ngay.`)) && lock.mutate({ id: x.id, locked: !x.locked })}>
-                  {x.locked ? 'Mở khóa' : 'Khóa'}
-                </Button>
-              ) : null}
-            </div>
-          </div>
-        ))}
-      </div>
-      {edit ? <StaffForm row={edit === 'new' ? null : edit} roles={q.data.roles} onClose={() => setEdit(null)} /> : null}
+    <Panel title="Tài khoản" action={canEdit ? <Button size="sm" variant="primary" onClick={() => setEdit('new')}>+ Thêm NV</Button> : null}>
+      {q.isLoading ? <EmptyState>Đang tải…</EmptyState> : null}
+      {!q.isLoading && !q.data ? <EmptyState>Không tải được danh sách NV</EmptyState> : null}
+      {q.data ? (
+        <Tbl minWidth={720}>
+          <thead>
+            <tr>
+              <Th>Tên</Th>
+              <Th>Vai trò</Th>
+              <Th>Đăng nhập</Th>
+              <Th />
+            </tr>
+          </thead>
+          <tbody>
+            {q.data.items.map((x) => (
+              <tr key={x.id} className={clsx((!x.active || x.locked) && 'opacity-70')}>
+                <Td>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <b>{x.name}</b>
+                    {x.locked ? <Pill tone="danger">Đã khóa</Pill> : null}
+                    {!x.active ? <Pill tone="served">Nghỉ việc</Pill> : null}
+                    {x.pin_locked_until ? <Pill tone="low">Sai PIN — khóa tạm</Pill> : null}
+                  </div>
+                  <div className="text-xs text-muted">
+                    {x.phone ?? 'Chưa có SĐT'}
+                    {x.shift ? ` · Ca ${x.shift}` : ''}
+                  </div>
+                </Td>
+                <Td>
+                  {editableByMe(x) && x.base !== 'owner' ? (
+                    <select
+                      aria-label={`Vai trò của ${x.name}`}
+                      className="min-h-9 rounded-btn border border-line bg-surface px-2 text-sm text-fg"
+                      value={x.role_id}
+                      disabled={setRole.isPending}
+                      onChange={(e) => setRole.mutate({ id: x.id, role_id: e.target.value })}
+                    >
+                      {allowedRoles.filter((r) => r.base !== 'owner').map((r) => (
+                        <option key={r.id} value={r.id}>{r.name}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    x.role_name
+                  )}
+                </Td>
+                <Td className="text-muted">
+                  {!x.login ? 'Không đăng nhập' : x.has_pin ? 'PIN 5 số' : <Pill tone="low">Chưa có PIN</Pill>}
+                  {x.last_login ? <div className="text-xs">Lần cuối {formatDateTime(Date.parse(x.last_login))}</div> : null}
+                </Td>
+                <Td r className="whitespace-nowrap">
+                  <span className="inline-flex flex-wrap justify-end gap-1.5">
+                    <Button size="sm" variant="ghost" onClick={() => setLogsFor(x)}>Lịch sử</Button>
+                    {editableByMe(x) ? <Button size="sm" onClick={() => setEdit(x)}>Sửa</Button> : null}
+                    {isOwner && x.login ? <Button size="sm" onClick={() => setPinFor(x)}>Đặt lại PIN</Button> : null}
+                    {editableByMe(x) && x.id !== meId ? (
+                      <Button size="sm" variant={x.locked ? 'default' : 'danger'} disabled={lock.isPending} onClick={() => (x.locked || confirm(`Khóa tài khoản ${x.name}? NV sẽ bị đăng xuất ngay.`)) && lock.mutate({ id: x.id, locked: !x.locked })}>
+                        {x.locked ? 'Mở khóa' : 'Khóa'}
+                      </Button>
+                    ) : null}
+                  </span>
+                </Td>
+              </tr>
+            ))}
+          </tbody>
+        </Tbl>
+      ) : null}
+      {edit && q.data ? <StaffForm row={edit === 'new' ? null : edit} roles={q.data.roles} onClose={() => setEdit(null)} /> : null}
       {pinFor ? <ResetPin row={pinFor} onClose={() => setPinFor(null)} /> : null}
       {logsFor ? <LoginHistory row={logsFor} onClose={() => setLogsFor(null)} /> : null}
-    </Section>
+    </Panel>
   );
 }
 
@@ -230,89 +265,105 @@ function LoginHistory({ row, onClose }: { row: StaffRow; onClose: () => void }) 
 }
 
 // ================================================================= Vai trò & phân quyền (chỉ Chủ)
+/** Đếm việc "tự làm" / "cần duyệt" của 1 vai trò (bỏ qua hạn mức số). */
+function roleSummary(r: RoleFull, defs: PermDef[]): string {
+  if (r.base === 'owner') return 'Làm được mọi việc';
+  let y = 0;
+  let a = 0;
+  for (const d of defs) {
+    if (d.kind === 'num') continue;
+    const v = r.permissions[d.key];
+    if (v === true || v === 'yes') y++;
+    else if (v === 'ask' || (d.kind === 'lvl2' && v === 'no')) a++;
+  }
+  return `${y} việc tự làm · ${a} cần duyệt`;
+}
+
 function Roles() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['roles'], queryFn: () => api<{ permissions: PermDef[]; roles: RoleFull[] }>('GET', '/settings/permissions') });
   const [sel, setSel] = useState<string | null>(null);
   const [create, setCreate] = useState<{ copy_from?: string } | null>(null);
   const [rename, setRename] = useState<RoleFull | null>(null);
-  const [compare, setCompare] = useState(false);
   const del = useMutation({
     mutationFn: (id: string) => api('DELETE', `/settings/roles/${id}`),
     onSuccess: () => (toast('Đã xóa vai trò'), setSel(null), void qc.invalidateQueries({ queryKey: ['roles'] })),
     onError: onErr,
   });
-  if (q.isLoading) return <EmptyState>Đang tải…</EmptyState>;
-  if (!q.data) return <EmptyState>Không tải được vai trò</EmptyState>;
-  const role = q.data.roles.find((r) => r.id === sel) ?? null;
+  const roles = q.data?.roles ?? [];
+  const role = roles.find((r) => r.id === sel) ?? roles.find((r) => r.base === 'manager') ?? roles.find((r) => r.base !== 'owner') ?? roles[0] ?? null;
   return (
-    <div className="flex flex-col gap-4">
-      <Section
-        title="Vai trò"
-        action={
-          <div className="flex gap-2">
-            <Button size="sm" onClick={() => setCompare(true)}>So sánh</Button>
-            <Button size="sm" variant="primary" onClick={() => setCreate({})}>+ Vai trò</Button>
+    <Panel
+      title="Phân quyền"
+      note="Bấm vào một vai trò để xem và đổi quyền. Gán người vào vai trò ở bảng Tài khoản phía trên."
+      action={<Button variant="primary" onClick={() => setCreate({})}>+ Thêm vai trò</Button>}
+    >
+      {q.isLoading ? <EmptyState>Đang tải…</EmptyState> : null}
+      {!q.isLoading && !q.data ? <EmptyState>Không tải được vai trò</EmptyState> : null}
+      {q.data ? (
+        <>
+          <div className="flex flex-wrap gap-2">
+            {roles.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                aria-pressed={role?.id === r.id}
+                onClick={() => setSel(r.id)}
+                className={clsx('flex min-w-[180px] flex-col items-start gap-0.5 rounded-[12px] border-2 px-3 py-2.5 text-left', role?.id === r.id ? 'border-accent bg-accent-soft' : 'border-line bg-surface')}
+              >
+                <b>{r.name}</b>
+                <span className="text-xs text-muted">{r.staff_count} người{r.login ? '' : ' · không đăng nhập'}</span>
+                <span className="text-xs">{roleSummary(r, q.data!.permissions)}</span>
+              </button>
+            ))}
           </div>
-        }
-      >
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-2">
-          {q.data.roles.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              onClick={() => setSel(r.id)}
-              className={clsx('rounded border bg-surface p-3 text-left', sel === r.id ? 'border-accent ring-2 ring-accent' : 'border-line')}
-            >
-              <div className="font-semibold">{r.name}</div>
-              <div className="text-sm text-muted">
-                {BASE_LABEL[r.base] ?? r.base} · {r.staff_count} NV{r.login ? '' : ' · không đăng nhập'}
+          {role ? (
+            <div className="flex flex-col gap-3 rounded-[12px] border border-line bg-surface px-3.5 py-3">
+              <div className="flex flex-wrap items-start justify-between gap-2.5">
+                <div className="flex flex-col gap-0.5">
+                  <h4 className="m-0 font-display text-[17px] font-bold">{role.name}</h4>
+                  <span className="text-sm text-muted">
+                    {BASE_LABEL[role.base] ?? role.base}
+                    {role.base !== 'owner' && role.base !== 'none' ? (role.login ? ' · đăng nhập bằng PIN' : ' · không đăng nhập') : ''} · {role.staff_count} người
+                    {role.staff_names?.length ? `: ${role.staff_names.join(', ')}` : ''}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button size="sm" onClick={() => setRename(role)}>Đổi tên</Button>
+                  {role.base !== 'owner' ? <Button size="sm" onClick={() => setCreate({ copy_from: role.id })}>Nhân bản</Button> : null}
+                  {role.deletable ? (
+                    <Button size="sm" variant="danger" disabled={role.staff_count > 0 || del.isPending} title={role.staff_count ? 'Còn NV dùng vai trò này' : undefined} onClick={() => confirm(`Xóa vai trò ${role.name}?`) && del.mutate(role.id)}>
+                      Xóa vai trò
+                    </Button>
+                  ) : null}
+                </div>
               </div>
-            </button>
-          ))}
-        </div>
-      </Section>
-      {role ? (
-        <Card>
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            <div className="flex-1 font-display text-lg font-bold">{role.name}</div>
-            <Button size="sm" onClick={() => setRename(role)}>Đổi tên</Button>
-            {role.base !== 'owner' ? <Button size="sm" onClick={() => setCreate({ copy_from: role.id })}>Sao chép</Button> : null}
-            {role.deletable ? (
-              <Button size="sm" variant="danger" disabled={role.staff_count > 0 || del.isPending} title={role.staff_count ? 'Còn NV dùng vai trò này' : undefined} onClick={() => confirm(`Xóa vai trò ${role.name}?`) && del.mutate(role.id)}>
-                Xóa
-              </Button>
-            ) : null}
-          </div>
-          {role.base === 'owner' ? <InfoBox tone="info">Chủ luôn toàn quyền, hạn mức không giới hạn.</InfoBox> : <MatrixEditor key={role.id} role={role} defs={q.data.permissions} />}
-        </Card>
-      ) : (
-        <InfoBox>Chọn 1 vai trò để xem và sửa bảng phân quyền.</InfoBox>
-      )}
-      {create ? <RoleCreate copyFrom={q.data.roles.find((r) => r.id === create.copy_from) ?? null} onClose={() => setCreate(null)} onDone={(id) => (setCreate(null), setSel(id))} /> : null}
+              {role.base === 'owner' ? <InfoBox tone="info">Chủ cửa hàng luôn có toàn quyền, hạn mức không giới hạn, không chỉnh được.</InfoBox> : <MatrixEditor key={role.id} role={role} defs={q.data.permissions} />}
+            </div>
+          ) : null}
+          <RoleMatrix roles={roles} defs={q.data.permissions} />
+          <span className="text-sm text-muted">Giảm giá tay đã bỏ, chỉ còn khuyến mãi chủ cài. Phân quyền, tài khoản Quản lý và giá vốn chỉ chủ làm. Mọi lần đổi quyền đều ghi nhật ký.</span>
+        </>
+      ) : null}
+      {create ? <RoleCreate copyFrom={roles.find((r) => r.id === create.copy_from) ?? null} onClose={() => setCreate(null)} onDone={(id) => (setCreate(null), setSel(id))} /> : null}
       {rename ? <RoleRename role={rename} onClose={() => setRename(null)} /> : null}
-      {compare ? <RoleCompare roles={q.data.roles} onClose={() => setCompare(false)} /> : null}
-    </div>
+    </Panel>
   );
 }
 
-/** CMP-M-15 PermissionSelector: Được (accent) / Cần duyệt (warn) / Không (danger). */
+/** CMP-M-15 PermissionSelector — nhãn theo auth-permissions.md: bool Không/Có · lvl3 Không/Cần duyệt/Tự làm · lvl2 Cần duyệt/Tự làm. */
 function PermSelector({ def, value, onChange }: { def: PermDef; value: PermValue | undefined; onChange: (v: PermValue) => void }) {
   if (def.kind === 'num') {
     return (
-      <div className="w-40">
+      <div className="flex w-44 items-center gap-1.5">
         <MoneyInput value={typeof value === 'number' ? value : 0} onChange={(v) => onChange(v ?? 0)} />
+        <span className="text-muted">₫</span>
       </div>
     );
   }
-  const opts: Array<{ v: PermValue; label: string; tone: 'ok' | 'warn' | 'bad' }> =
-    def.kind === 'bool'
-      ? [{ v: true, label: 'Được', tone: 'ok' }, { v: false, label: 'Không', tone: 'bad' }]
-      : def.kind === 'lvl2'
-        ? [{ v: 'yes', label: 'Được', tone: 'ok' }, { v: 'no', label: 'Cần duyệt', tone: 'warn' }]
-        : [{ v: 'yes', label: 'Được', tone: 'ok' }, { v: 'ask', label: 'Cần duyệt', tone: 'warn' }, { v: 'no', label: 'Không', tone: 'bad' }];
+  const opts = levelOpts(def);
   return (
-    <div className="flex gap-1 rounded-btn bg-surface-2 p-1" role="group" aria-label={def.label}>
+    <div className="inline-flex gap-[3px] rounded-[9px] bg-surface-2 p-[3px]" role="group" aria-label={def.label}>
       {opts.map((o) => {
         const on = value === o.v;
         return (
@@ -322,11 +373,11 @@ function PermSelector({ def, value, onChange }: { def: PermDef; value: PermValue
             aria-pressed={on}
             onClick={() => onChange(o.v)}
             className={clsx(
-              'min-h-[34px] whitespace-nowrap rounded-sm px-3 text-sm font-semibold',
+              'min-h-9 whitespace-nowrap rounded-[7px] px-3 text-sm font-semibold',
               !on && 'text-muted',
               on && o.tone === 'ok' && 'bg-accent text-accent-fg',
-              on && o.tone === 'warn' && 'bg-warn text-white',
-              on && o.tone === 'bad' && 'bg-danger text-white',
+              on && o.tone === 'warn' && 'bg-warn-soft text-warn shadow',
+              on && o.tone === 'bad' && 'bg-surface text-danger shadow',
             )}
           >
             {o.label}
@@ -337,13 +388,12 @@ function PermSelector({ def, value, onChange }: { def: PermDef; value: PermValue
   );
 }
 
-function fmtPerm(def: PermDef | undefined, v: unknown): string {
-  if (v === 'owner') return 'Toàn quyền';
-  if (v == null) return '—';
-  if (def?.kind === 'num') return formatVnd(Number(v));
-  if (v === true || v === 'yes') return 'Được';
-  if (v === 'ask' || (def?.kind === 'lvl2' && v === 'no')) return 'Cần duyệt';
-  return 'Không';
+/** Các mức của 1 quyền (nhãn riêng theo `def.opts` nếu có — VD Chốt ca: Chỉ đếm két / Đối soát, xác nhận). */
+function levelOpts(def: PermDef): Array<{ v: PermValue; label: string; tone: 'ok' | 'warn' | 'bad' }> {
+  const o = def.opts ?? {};
+  if (def.kind === 'bool') return [{ v: false, label: o.no ?? 'Không', tone: 'bad' }, { v: true, label: o.yes ?? 'Có', tone: 'ok' }];
+  if (def.kind === 'lvl2') return [{ v: 'no', label: o.no ?? 'Cần duyệt', tone: 'warn' }, { v: 'yes', label: o.yes ?? 'Tự làm', tone: 'ok' }];
+  return [{ v: 'no', label: o.no ?? 'Không', tone: 'bad' }, { v: 'ask', label: o.ask ?? 'Cần duyệt', tone: 'warn' }, { v: 'yes', label: o.yes ?? 'Tự làm', tone: 'ok' }];
 }
 
 function MatrixEditor({ role, defs }: { role: RoleFull; defs: PermDef[] }) {
@@ -361,7 +411,7 @@ function MatrixEditor({ role, defs }: { role: RoleFull; defs: PermDef[] }) {
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['roles'] }),
     onError: onErr,
   });
-  const groups = [...new Set(defs.map((d) => d.group))];
+  const groups = PERM_GROUPS.filter((g) => defs.some((d) => d.group === g.key));
   return (
     <div className="flex flex-col gap-4">
       <label className="flex items-center justify-between gap-2">
@@ -369,27 +419,29 @@ function MatrixEditor({ role, defs }: { role: RoleFull; defs: PermDef[] }) {
         <Switch checked={role.login} label="Đăng nhập POS" onChange={(v) => login.mutate(v)} />
       </label>
       {groups.map((g) => (
-        <div key={g}>
-          <div className="mb-1 text-label font-semibold uppercase text-muted">{GROUP_LABEL[g]}</div>
-          <div className="flex flex-col divide-y divide-line rounded border border-line">
-            {defs.filter((d) => d.group === g).map((d) => (
-              <div key={d.key} className={clsx('flex flex-wrap items-center justify-between gap-2 px-3 py-2', d.key in changed && 'bg-warn-soft')}>
-                <div>
-                  <div className="font-semibold">{d.label}</div>
-                  <div className="text-xs text-muted">{d.key}</div>
-                </div>
-                <PermSelector def={d} value={draft[d.key]} onChange={(v) => setDraft((m) => ({ ...m, [d.key]: v }))} />
-              </div>
-            ))}
+        <div key={g.key} className="flex flex-col">
+          <div className="border-b border-line pb-1.5 pt-1 text-xs font-bold uppercase tracking-[.05em] text-muted">
+            <span aria-hidden="true">{g.icon}</span> {g.name}
           </div>
+          {defs.filter((d) => d.group === g.key).map((d) => (
+            <div key={d.key} className={clsx('flex flex-wrap items-center justify-between gap-4 border-b border-dashed border-line py-2.5 last:border-b-0', d.key in changed && 'bg-warn-soft')}>
+              <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-0.5">
+                <b>{d.label}</b>
+                {d.desc ? <span className="text-[12.5px] text-muted">{d.desc}</span> : null}
+              </div>
+              <PermSelector def={d} value={draft[d.key]} onChange={(v) => setDraft((m) => ({ ...m, [d.key]: v }))} />
+            </div>
+          ))}
         </div>
       ))}
+      {n ? (
       <div className="sticky bottom-0 flex gap-2 bg-surface py-2">
         <Button disabled={!n} onClick={() => setDraft(role.permissions)}>Bỏ thay đổi</Button>
         <Button variant="primary" className="flex-1" disabled={!n || save.isPending} onClick={() => save.mutate()}>
           Lưu {n ? `(${n})` : ''}
         </Button>
       </div>
+      ) : null}
     </div>
   );
 }
@@ -411,7 +463,7 @@ function RoleCreate({ copyFrom, onClose, onDone }: { copyFrom: RoleFull | null; 
         </Field>
         {!copyFrom ? (
           <Field label="Dựa trên vai trò gốc" hint="Quyền ban đầu lấy theo vai trò gốc; sửa từng quyền sau khi tạo">
-            <Seg value={base} onChange={setBase} options={[{ value: 'staff', label: 'Nhân viên' }, { value: 'manager', label: 'Quản lý' }, { value: 'none', label: 'Không ĐN' }]} />
+            <Seg value={base} onChange={setBase} options={[{ value: 'staff', label: 'Tài khoản' }, { value: 'manager', label: 'Quản lý' }, { value: 'none', label: 'Không ĐN' }]} />
           </Field>
         ) : (
           <InfoBox>Quyền giống hệt "{copyFrom.name}"; sửa từng quyền sau khi tạo.</InfoBox>
@@ -438,53 +490,51 @@ function RoleRename({ role, onClose }: { role: RoleFull; onClose: () => void }) 
   );
 }
 
-function RoleCompare({ roles, onClose }: { roles: RoleFull[]; onClose: () => void }) {
-  const [a, setA] = useState(roles[1]?.id ?? roles[0]?.id ?? '');
-  const [b, setB] = useState(roles[2]?.id ?? roles[0]?.id ?? '');
-  const [diffOnly, setDiffOnly] = useState(false);
-  const q = useQuery({
-    queryKey: ['roles-compare', a, b],
-    enabled: !!a && !!b,
-    queryFn: () => api<{ a: RoleLite; b: RoleLite; rows: Array<{ key: string; label: string; group: PermDef['group']; a: unknown; b: unknown; same: boolean }> }>('GET', `/settings/roles/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`),
-  });
-  const rows = (q.data?.rows ?? []).filter((r) => !diffOnly || !r.same);
+/** "Xem bảng so sánh tất cả vai trò": mọi quyền × mọi vai trò (dữ liệu từ /settings/permissions), cuối bảng là các việc cố định. */
+function RoleMatrix({ roles, defs }: { roles: RoleFull[]; defs: PermDef[] }) {
+  const cell = (r: RoleFull, d: PermDef) => {
+    if (d.kind === 'num') return r.base === 'owner' ? 'Không giới hạn' : formatVnd(Number(r.permissions[d.key] ?? 0));
+    const v = r.base === 'owner' ? (d.kind === 'bool' ? true : 'yes') : r.permissions[d.key];
+    const o = levelOpts(d).find((x) => x.v === v) ?? levelOpts(d)[0]!;
+    return <Pill tone={o.tone === 'ok' ? 'ready' : o.tone === 'warn' ? 'low' : 'stock'}>{o.label}</Pill>;
+  };
   return (
-    <Modal title="So sánh 2 vai trò" onClose={onClose} wide>
-      <div className="flex flex-col gap-3">
-        <div className="grid grid-cols-2 gap-2">
-          <Select value={a} onChange={(e) => setA(e.target.value)} aria-label="Vai trò A">
-            {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-          </Select>
-          <Select value={b} onChange={(e) => setB(e.target.value)} aria-label="Vai trò B">
-            {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-          </Select>
-        </div>
-        <label className="flex items-center gap-2">
-          <Switch checked={diffOnly} label="Chỉ hiện khác nhau" onChange={setDiffOnly} /> Chỉ hiện quyền khác nhau
-        </label>
-        <table className="w-full border-collapse text-left">
-          <thead>
-            <tr className="text-label uppercase text-muted">
-              <th className="py-1">Quyền</th>
-              <th className="py-1">{q.data?.a.name}</th>
-              <th className="py-1">{q.data?.b.name}</th>
+    <details className="group">
+      <summary className="cursor-pointer py-1 font-semibold text-info">Xem bảng so sánh tất cả vai trò</summary>
+      <Tbl minWidth={180 + roles.length * 130}>
+        <thead>
+          <tr>
+            <Th>Quyền</Th>
+            {roles.map((r) => <Th key={r.id}>{r.name}</Th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {PERM_GROUPS.filter((g) => defs.some((d) => d.group === g.key)).map((g) => [
+            <tr key={g.key}>
+              <td colSpan={roles.length + 1} className="border-b border-line bg-surface-2 px-2.5 py-2 font-bold">
+                <span aria-hidden="true">{g.icon}</span> {g.name}
+              </td>
+            </tr>,
+            ...defs.filter((d) => d.group === g.key).map((d) => (
+              <tr key={d.key}>
+                <Td>{d.label}</Td>
+                {roles.map((r) => <Td key={r.id}>{cell(r, d)}</Td>)}
+              </tr>
+            )),
+          ])}
+          <tr>
+            <td colSpan={roles.length + 1} className="border-b border-line bg-surface-2 px-2.5 py-2 font-bold">
+              <span aria-hidden="true">🔒</span> Cố định, không chỉnh được
+            </td>
+          </tr>
+          {PERM_FIXED.map(([k, v]) => (
+            <tr key={k}>
+              <Td>{k}</Td>
+              <Td colSpan={roles.length} className="text-muted">{v}</Td>
             </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => {
-              const def = PERMISSIONS.find((p) => p.key === r.key);
-              return (
-                <tr key={r.key} className={clsx('border-t border-line', !r.same && 'bg-warn-soft')}>
-                  <td className="py-1.5 pr-2">{r.label}</td>
-                  <td className="py-1.5 pr-2">{fmtPerm(def, r.a)}</td>
-                  <td className="py-1.5">{fmtPerm(def, r.b)}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {q.data && !rows.length ? <EmptyState>Hai vai trò giống nhau</EmptyState> : null}
-      </div>
-    </Modal>
+          ))}
+        </tbody>
+      </Tbl>
+    </details>
   );
 }

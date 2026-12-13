@@ -48,6 +48,8 @@ export const stores = sqliteTable('stores', {
   opening_cash: integer('opening_cash'),
   opening_bank: integer('opening_bank'),
   books_start: text('books_start'),
+  /** Mức lệch két chấp nhận (đồng) — lệch quá mức này máy báo chủ (shift-cashier.md, Cài đặt › Hạn mức). */
+  cash_diff_limit: integer('cash_diff_limit').notNull().default(20_000),
   ...ts(),
 }, () => [inList('stores_tax_mode', 'tax_mode', ['all', 'over'])]);
 
@@ -183,6 +185,8 @@ export const menuItems = sqliteTable('menu_items', {
   available: bool('available').notNull().default(true),
   image: text('image'),
   sort: integer('sort').notNull().default(0),
+  /** Xóa mềm: món đã xóa không hiện trên menu/POS; đơn cũ giữ tên món (order_items). */
+  deleted_at: integer('deleted_at'),
   ...ts(),
 }, (t) => [primaryKey({ columns: [t.store_id, t.id] })]);
 
@@ -257,6 +261,8 @@ export const finishedProducts = sqliteTable('finished_products', {
   shrink: integer('shrink').notNull().default(0),
   keep: bool('keep').notNull().default(false),
   off: bool('off').notNull().default(false),
+  /** Lần gần nhất tồn về 0 (bán / bỏ) — cột "Hết hàng lúc" (migration 0005). */
+  sold_out_at: integer('sold_out_at'),
   ...ts(),
 }, (t) => [primaryKey({ columns: [t.store_id, t.id] })]);
 
@@ -514,6 +520,10 @@ export const orders = sqliteTable('orders', {
   voided_at: integer('voided_at'),
   voided_by: text('voided_by'),
   void_reason: text('void_reason'),
+  /** Chủ so đơn Grab/Shopee với app (Tiền & Két › Đối chiếu của chủ): ok = có trên app, missing = không có. */
+  app_check: text('app_check', { enum: ['ok', 'missing'] }),
+  app_checked_by: text('app_checked_by'),
+  app_checked_at: integer('app_checked_at'),
   ...ts(),
 }, (t) => [
   index('orders_day').on(t.store_id, t.business_date),
@@ -766,6 +776,40 @@ export const attendance = sqliteTable('attendance', {
   note: text('note'),
   ...ts(),
 }, (t) => [index('attendance_day').on(t.store_id, t.day), index('attendance_staff').on(t.store_id, t.staff_id, t.day)]);
+
+// ---------- 15. Đối chiếu của chủ (fraud-detection.md "Mua thử bí mật"; management-panel.md › Tổng quan "Đã xử lý") ----------
+export const mysteryBuys = sqliteTable('mystery_buys', {
+  id: text('id').primaryKey(),
+  store_id: storeId(),
+  business_date: text('business_date').notNull(),
+  /** HH:MM chủ gõ. */
+  buy_time: text('buy_time').notNull(),
+  amount: integer('amount').notNull(),
+  /** "Mua gì, ai mua". */
+  note: text('note'),
+  /** Mã đơn khớp ±10 phút; null = không có đơn (bán ngoài máy?). */
+  order_code: text('order_code'),
+  /** NV order đứng quầy lúc đó (ca đang mở). */
+  cashier_name: text('cashier_name'),
+  staff_id: text('staff_id').notNull(),
+  ...ts(),
+}, (t) => [index('mystery_buys_day').on(t.store_id, t.business_date)]);
+
+export const findingResolutions = sqliteTable('finding_resolutions', {
+  id: text('id').primaryKey(),
+  store_id: storeId(),
+  business_date: text('business_date').notNull(),
+  finding_id: text('finding_id').notNull(),
+  title: text('title').notNull(),
+  result: text('result', { enum: ['ok', 'bad'] }).notNull(),
+  note: text('note').notNull(),
+  who: text('who'),
+  money: integer('money').notNull().default(0),
+  staff_id: text('staff_id').notNull(),
+  reopened_at: integer('reopened_at'),
+  reopened_by: text('reopened_by'),
+  ...ts(),
+}, (t) => [index('finding_resolutions_finding').on(t.store_id, t.finding_id), index('finding_resolutions_day').on(t.store_id, t.business_date), inList('finding_resolutions_result', 'result', ['ok', 'bad'])]);
 
 // ---------- 11. Nhật ký ----------
 /** Chỉ thêm dòng — trigger chặn UPDATE/DELETE (DB-05). */

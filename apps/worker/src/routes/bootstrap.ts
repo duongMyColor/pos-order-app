@@ -32,6 +32,8 @@ function storePublic(st: typeof s.stores.$inferSelect) {
 }
 
 bootstrapRoutes.get('/bootstrap', async (c, next) => {
+  // Quản lý web (SEC-04) không gửi device token → đi thẳng sang nhánh có phiên (requireSession).
+  if (!c.req.header('X-Device-Token')) return next();
   const device = await loadDevice(c, c.req.header('X-Device-Token'));
   if (device.kind !== 'display') return next();
   const db = c.get('db');
@@ -87,7 +89,7 @@ bootstrapRoutes.get('/bootstrap', requireSession, async (c) => {
   const catalog = await loadCatalog(db, storeId);
 
   const payload = {
-    store: storePublic(store),
+    store: { ...storePublic(store), cash_diff_limit: store.cash_diff_limit },
     ...catalog,
     staff: staffRows.map((x) => {
       const role = roleRows.find((r) => r.id === x.role_id);

@@ -8,7 +8,7 @@
  * Bật/tắt hết món đã có ở PATCH /menu/items/:id/availability (routes/stock.ts) — không làm lại ở đây.
  * Mọi thay đổi ghi nhật ký (audit-log.md "Hệ thống"); đổi menu/giá/KM/quán/quyền → phát `menu.changed` để POS tải lại /bootstrap.
  */
-import { and, desc, eq, gte, inArray, lte, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import {
   businessDate,
@@ -108,7 +108,7 @@ menu.get('/menu', MENU, async (c) => {
 
 async function getItem(c: Context<AppEnv>, itemId: string) {
   const { db, storeId } = ctx(c);
-  const it = await db.select().from(s.menuItems).where(and(eq(s.menuItems.store_id, storeId), eq(s.menuItems.id, itemId))).get();
+  const it = await db.select().from(s.menuItems).where(and(eq(s.menuItems.store_id, storeId), eq(s.menuItems.id, itemId), isNull(s.menuItems.deleted_at))).get();
   if (!it) throw err.notFound('Không tìm thấy món');
   return it;
 }
@@ -166,7 +166,7 @@ menu.delete('/menu/categories/:id', MENU, async (c) => {
   const cid = c.req.param('id');
   const old = await db.select().from(s.categories).where(and(eq(s.categories.store_id, storeId), eq(s.categories.id, cid))).get();
   if (!old) throw err.notFound('Không tìm thấy danh mục');
-  const used = await db.select({ id: s.menuItems.id }).from(s.menuItems).where(and(eq(s.menuItems.store_id, storeId), eq(s.menuItems.category_id, cid))).get();
+  const used = await db.select({ id: s.menuItems.id }).from(s.menuItems).where(and(eq(s.menuItems.store_id, storeId), eq(s.menuItems.category_id, cid), isNull(s.menuItems.deleted_at))).get();
   if (used) throw err.conflict(ErrorCode.CONFLICT, 'Danh mục còn món, chuyển món sang danh mục khác trước');
   await runBatch(c, [
     db.delete(s.categories).where(and(eq(s.categories.store_id, storeId), eq(s.categories.id, cid))),
@@ -265,6 +265,39 @@ menu.patch('/menu/items/:id', MENU, async (c) => {
   await runBatch(c, stmts);
   menuChanged(c);
   return c.json({ id: itemId });
+});
+
+/**
+ * Xóa món (Cài đặt › Menu & giá [Xóa]): xóa mềm — món biến khỏi menu/POS, lịch sử đơn giữ nguyên tên món (order_items).
+ * Không xóa khi món đang nằm trong đơn chưa xong (bàn đang mở, đơn hẹn chưa trả), trong khuyến mãi, hoặc là món tặng mốc 20 lần mua.
+ */
+menu.delete('/menu/items/:id', MENU, async (c) => {
+  const itemId = c.req.param('id');
+  const item = await getItem(c, itemId);
+  const reason = (c.req.query('reason') ?? '').trim().slice(0, 200);
+  const { db, storeId, who, t } = ctx(c);
+  const [units, open, promos, store] = await db.batch([
+    db.select({ id: s.menuUnits.id }).from(s.menuUnits).where(and(eq(s.menuUnits.store_id, storeId), eq(s.menuUnits.item_id, itemId))),
+    db
+      .select({ code: s.orders.code })
+      .from(s.orderItems)
+      .innerJoin(s.orders, eq(s.orders.id, s.orderItems.order_id))
+      .where(and(eq(s.orderItems.store_id, storeId), eq(s.orderItems.item_id, itemId), ne(s.orderItems.status, 'void'), or(eq(s.orders.status, 'new'), and(eq(s.orders.type, 'preorder'), isNull(s.orders.closed_at), ne(s.orders.status, 'void')))))
+      .limit(1),
+    db.select().from(s.promotions).where(eq(s.promotions.store_id, storeId)),
+    db.select({ gift: s.stores.milestone_gift_item_id }).from(s.stores).where(eq(s.stores.id, storeId)),
+  ]);
+  if (open[0]) throw err.conflict(ErrorCode.CONFLICT, `Món đang có trong đơn ${open[0].code} chưa xong, thanh toán hoặc bỏ món khỏi đơn trước`);
+  const unitIds = new Set(units.map((u) => u.id));
+  const inPromo = promos.find((p) => [p.buy, p.gift, p.combo].some((j) => j && (JSON.parse(j) as Array<{ unit_id: string }>).some((x) => unitIds.has(x.unit_id))));
+  if (inPromo) throw err.conflict(ErrorCode.CONFLICT, `Món đang dùng trong KM "${inPromo.name}", sửa KM trước`);
+  if (store[0]?.gift === itemId) throw err.conflict(ErrorCode.CONFLICT, 'Món đang là quà mốc 20 lần mua, chọn món khác ở Thông tin quán trước');
+  await runBatch(c, [
+    db.update(s.menuItems).set({ deleted_at: t, available: false, updated_at: t }).where(and(eq(s.menuItems.store_id, storeId), eq(s.menuItems.id, itemId))),
+    auditStmt(db, { store_id: storeId, type: AuditType.MENU_EDIT, at: t, staff: who, reason: `Xóa món: ${item.name}${reason ? ` · ${reason}` : ''}`, data: { item_id: itemId } }),
+  ]);
+  menuChanged(c);
+  return c.json({ ok: true });
 });
 
 menu.post('/menu/items/:id/units', MENU, async (c) => {
@@ -845,8 +878,11 @@ async function rolesWithCount(c: Context<AppEnv>) {
   const { db, storeId } = ctx(c);
   const [roles, staff] = await db.batch([
     db.select().from(s.roles).where(eq(s.roles.store_id, storeId)),
-    db.select({ role_id: s.staff.role_id }).from(s.staff).where(eq(s.staff.store_id, storeId)),
+    db.select({ role_id: s.staff.role_id, name: s.staff.name, active: s.staff.active }).from(s.staff).where(eq(s.staff.store_id, storeId)),
   ]);
+  // Thứ tự như prototype: Chủ, Quản lý, rồi các vai trò khác theo thứ tự tạo.
+  const rank = (b: string) => (b === 'owner' ? 0 : b === 'manager' ? 1 : 2);
+  roles.sort((a, b) => rank(a.base) - rank(b.base) || a.created_at - b.created_at || a.name.localeCompare(b.name, 'vi'));
   return roles.map((r) => ({
     id: r.id,
     name: r.name,
@@ -854,6 +890,7 @@ async function rolesWithCount(c: Context<AppEnv>) {
     login: r.login,
     permissions: fullMatrix(JSON.parse(r.permissions) as PermMatrix, r.base),
     staff_count: staff.filter((x) => x.role_id === r.id).length,
+    staff_names: staff.filter((x) => x.role_id === r.id && x.active).map((x) => x.name),
     deletable: !BASE_ROLE_IDS.has(r.id) && r.base !== 'owner',
   }));
 }
@@ -1005,6 +1042,8 @@ const StorePatch = z.object({
   tax_mode: z.enum(['all', 'over']),
   app_fee: z.object({ GrabFood: permille, ShopeeFood: permille }),
   fixed_cost: z.object({ rent: vnd, salary: vnd, util: vnd, other: vnd }),
+  /** Cài đặt › Hạn mức: mức lệch két chấp nhận (shift-cashier.md "Mức lệch"). */
+  cash_diff_limit: z.number().int().min(0).max(10_000_000),
 }).partial();
 
 function parseFixed(j: string) {
@@ -1037,6 +1076,7 @@ function storeOut(st: typeof s.stores.$inferSelect) {
     opening_bank: st.opening_bank,
     books_start: st.books_start,
     locked_until: st.locked_until,
+    cash_diff_limit: st.cash_diff_limit,
   };
 }
 
@@ -1047,14 +1087,19 @@ async function loadStore(c: Context<AppEnv>) {
   return st;
 }
 
-store.get('/settings/store', OWNER, async (c) => c.json({ store: storeOut(await loadStore(c)) }));
+store.get('/settings/store', OWNER, async (c) => {
+  const st = await loadStore(c);
+  // Cài đặt › Thanh toán & thiết bị "Báo có tự động": lần cuối nhận báo có từ webhook ngân hàng (SePay).
+  const last = await c.get('db').select({ at: sql<number | null>`max(${s.bankTransactions.received_at})` }).from(s.bankTransactions).where(eq(s.bankTransactions.store_id, st.id)).get();
+  return c.json({ store: storeOut(st), bank_feed_last_at: last?.at ? iso(last.at) : null });
+});
 
 store.patch('/settings/store', OWNER, async (c) => {
   const req = stripUndefined(await body(c, StorePatch));
   const st = await loadStore(c);
   const { db, storeId, who, t } = ctx(c);
   if (req.milestone_gift_item_id) {
-    const it = await db.select({ id: s.menuItems.id }).from(s.menuItems).where(and(eq(s.menuItems.store_id, storeId), eq(s.menuItems.id, req.milestone_gift_item_id))).get();
+    const it = await db.select({ id: s.menuItems.id }).from(s.menuItems).where(and(eq(s.menuItems.store_id, storeId), eq(s.menuItems.id, req.milestone_gift_item_id), isNull(s.menuItems.deleted_at))).get();
     if (!it) throw err.bad('Món tặng mốc thưởng không tồn tại');
   }
   const bank = [req.bank_bin, req.bank_account].some((v) => v !== undefined);
@@ -1073,13 +1118,13 @@ store.patch('/settings/store', OWNER, async (c) => {
   const LABEL: Record<string, string> = {
     name: 'Tên quán', address: 'Địa chỉ', phone: 'SĐT', wifi_note: 'WiFi', zalo_oa_url: 'Zalo OA', bank_bin: 'Ngân hàng', bank_account: 'Số TK', bank_account_name: 'Tên TK',
     milestone_gift_item_id: 'Món tặng mốc 20', tax_rate: 'Thuế ước tính', tax_vat: 'GTGT', tax_pit: 'TNCN', tax_threshold: 'Ngưỡng thuế', tax_ex_app: 'Không tính đơn app', tax_mode: 'Cách tính thuế',
-    app_fee: 'Phí nền tảng', fixed_cost: 'Chi phí cố định',
+    app_fee: 'Phí nền tảng', fixed_cost: 'Chi phí cố định', cash_diff_limit: 'Mức lệch két chấp nhận',
   };
   await runBatch(c, [
     db.update(s.stores).set({ ...set, updated_at: t }).where(eq(s.stores.id, storeId)),
     auditStmt(db, {
       store_id: storeId, type: AuditType.SETTINGS, at: t, staff: who, device_id: c.get('device').id,
-      reason: `Cài đặt quán: ${diff.map((d) => (d.field.startsWith('bank') ? `${LABEL[d.field]} ${String(d.old ?? '—')} → ${String(d.new ?? '—')}` : LABEL[d.field] ?? d.field)).join(', ')}`,
+      reason: `Cài đặt quán: ${diff.map((d) => (d.field.startsWith('bank') ? `${LABEL[d.field]} ${String(d.old ?? '—')} → ${String(d.new ?? '—')}` : d.field === 'cash_diff_limit' ? `${LABEL[d.field]} ${money(d.old as number)} → ${money(d.new as number)}` : LABEL[d.field] ?? d.field)).join(', ')}`,
       data: { diff },
     }),
   ]);

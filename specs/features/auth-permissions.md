@@ -49,64 +49,66 @@
 
 ## 6 Nhóm phân quyền (PERM_GROUPS)
 
-Chủ cài ở Cài đặt > Phân quyền. Mỗi hành động có nhiều mức:
+> 13/12/2026 — Chủ dự án duyệt làm giống prototype: thêm cột Nhãn + Giải thích (hiện ở Cài đặt › Phân quyền), `loyalty.create` chuyển sang Nhóm 1, sắp lại thứ tự Nhóm 1 và 4, nhãn mức của `cash.close`, bảng so sánh tất cả vai trò.
+
+Chủ cài ở Cài đặt > Phân quyền. Mỗi quyền hiện nhãn + 1 dòng giải thích. Mỗi hành động có nhiều mức:
 - **bool**: Có/Không
 - **lvl2**: Có/Không (cần duyệt nếu Không)
 - **lvl3**: Tự làm/Cần duyệt/Không được
 - **num**: Giá trị số (hạn mức)
 
 ### Nhóm 1: Bán hàng (pos)
-| Quyền | Mô tả | Kiểu | NV | QL |
-|--------|-------|------|----|----|
-| pos.sell | Bán hàng, thu tiền | bool | ✓ | ✓ |
-| pos.voidNew | Bớt món khỏi giỏ chưa TT | bool | ✓ | ✓ |
-| pos.soldOut | Bật/tắt hết món | bool | ✗ | ✓ |
-| pos.reprint | In lại hóa đơn | lvl3 | ask | yes |
-| pos.voidBill | Hủy HĐ đã thu | lvl3 | ask | yes |
-| pos.itemVoid | Hủy món đã gửi bếp | lvl3 | ask | yes |
-| pos.preCancel | Hủy đơn hẹn | lvl3 | ask | yes |
-| pos.preorder | Nhận đơn hẹn | bool | ✓ | ✓ |
+| Quyền | Nhãn | Giải thích | Kiểu | NV | QL |
+|--------|------|------------|------|----|----|
+| pos.sell | Bán hàng, thu tiền, in hóa đơn | Đăng nhập máy quầy POS để bán. Không có quyền thì không chọn được tên ở máy quầy. | bool | ✓ | ✓ |
+| pos.preorder | Nhận đơn hẹn (đặt trước), nhận cọc | Tạo đơn đặt trước trên POS. | bool | ✓ | ✓ |
+| pos.voidNew | Bớt món trong giỏ (chưa gửi bếp) | Món chưa in phiếu chặt nên không mất hàng. | bool | ✓ | ✓ |
+| pos.itemVoid | Hủy món đã gửi bếp | Món đã in phiếu chặt (khách trả lại, đổi ý). "Cần duyệt" = phải có PIN quản lý ngay tại quầy. | lvl3 | ask | yes |
+| pos.preCancel | Hủy đơn hẹn, hoàn cọc | Tiền cọc hoàn từ két. "Cần duyệt" = PIN quản lý. | lvl3 | ask | yes |
+| pos.voidBill | Hủy hóa đơn đã thu tiền | Máy trừ doanh thu, cộng hàng lại kho và luôn báo chủ. | lvl3 | ask | yes |
+| pos.reprint | In lại hóa đơn | Bản in lại có dòng BẢN IN LẠI và được ghi nhật ký. "Cần duyệt" = PIN quản lý. | lvl3 | ask | yes |
+| loyalty.create | Tạo thành viên tích điểm mới | Không ai tích điểm được vào SĐT của nhân viên (máy tự chặn). | bool | ✓ | ✓ |
+| pos.soldOut | Bật/tắt "Đang bán" (báo hết món) | Ở Cài đặt › Menu & giá. Không đổi giá. | bool | ✗ | ✓ |
 
 ### Nhóm 2: Tiền & két (cash)
-| Quyền | Mô tả | Kiểu | NV | QL |
-|--------|-------|------|----|----|
-| cash.expense | Chi từ két | bool | ✓ | ✓ |
-| cash.expDelete | Xóa khoản chi | bool | ✗ | ✓ |
-| cash.close | Chốt ca (xác nhận) | lvl2 | no | yes |
-| cash.approve | Duyệt yêu cầu | bool | ✗ | ✓ |
-| cash.expLimit | Hạn mức chi/lần | num | 200.000 | 2.000.000 |
-| cash.dayLimit | Hạn mức chi/ngày | num | 400.000 | 5.000.000 |
+| Quyền | Nhãn | Giải thích | Kiểu | NV | QL |
+|--------|------|------------|------|----|----|
+| cash.expense | Chi từ két | Ghi khoản chi lấy tiền két (đi chợ, mua đồ). Ảnh hóa đơn bắt buộc với NV. | bool | ✓ | ✓ |
+| cash.expDelete | Xóa khoản chi trong Sổ chi | Lần xóa vẫn ghi vào nhật ký. | bool | ✗ | ✓ |
+| cash.close | Chốt ca | "Chỉ đếm két" = gõ số đếm, không thấy số máy tính, chờ quản lý xác nhận. "Đối soát" = thấy Két phải có và bấm xác nhận. | lvl2 (no = **Chỉ đếm két**, yes = **Đối soát, xác nhận**) | Chỉ đếm két | Đối soát, xác nhận |
+| cash.approve | Duyệt yêu cầu, xem nhật ký kiểm soát | Thấy mục Chờ duyệt và Nhật ký, bấm Duyệt / Từ chối. | bool | ✗ | ✓ |
+| cash.expLimit | Hạn mức chi mỗi lần | Khoản chi lớn hơn số này phải chờ duyệt. Để 0 thì khoản nào cũng phải duyệt. | num | 200.000 | 2.000.000 |
+| cash.dayLimit | Tổng chi từ két mỗi ngày | Cộng các khoản người này đã chi từ két hôm nay. Vượt thì khoản mới phải chờ duyệt, kể cả khi từng khoản nhỏ. | num | 400.000 | 5.000.000 |
 
 ### Nhóm 3: Kho (stock)
-| Quyền | Mô tả | Kiểu | NV | QL |
-|--------|-------|------|----|----|
-| stock.in | Nhập lò / nhập tồn | bool | ✗ | ✓ |
-| stock.edit | Sửa phiếu kho | lvl2 | no | yes (30 phút) |
-| stock.void | Hủy phiếu kho | lvl2 | no | yes |
-| stock.close | Chốt kho | bool | ✗ | ✓ |
-| stock.discard | Ghi hàng bỏ | lvl3 | ask | yes |
-| stock.raw | Nhập thịt sống | bool | ✗ | ✓ |
+| Quyền | Nhãn | Giải thích | Kiểu | NV | QL |
+|--------|------|------------|------|----|----|
+| stock.in | Nhập lò (ghi mẻ ra lò) | Ghi số con / số kg vừa quay xong. | bool | ✗ | ✓ |
+| stock.edit | Sửa phiếu kho | Sửa số nhập lò, hàng bỏ khi gõ nhầm. "Cần duyệt" = gửi quản lý duyệt. Phiếu chốt kho không ai sửa được. | lvl2 | no | yes (30 phút) |
+| stock.void | Hủy phiếu kho | Hủy phiếu nhập lò, hàng bỏ ghi nhầm. "Cần duyệt" = gửi quản lý duyệt. | lvl2 | no | yes |
+| stock.close | Cân và chốt kho cuối ngày | Cân thực tế từng món, máy so với tồn trên máy và ghi hao hụt. | bool | ✗ | ✓ |
+| stock.discard | Ghi hàng bỏ, cho NV ăn | "Cần duyệt" = gửi quản lý duyệt rồi mới trừ kho. | lvl3 | ask | yes |
+| stock.raw | Ghi mua thịt sống, đếm tủ | Thấy phần Thịt sống trong Dòng thịt hôm nay. | bool | ✗ | ✓ |
 
 ### Nhóm 4: Menu & khuyến mãi (promo)
-| Quyền | Mô tả | Kiểu | NV | QL |
-|--------|-------|------|----|----|
-| promo.edit | Bật/tắt khuyến mãi | bool | ✗ | ✗ (chỉ chủ) |
-| menu.price | Sửa giá | bool | ✗ | ✗ (chỉ chủ) |
+| Quyền | Nhãn | Giải thích | Kiểu | NV | QL |
+|--------|------|------------|------|----|----|
+| menu.price | Thêm, sửa, xóa món và giá | Không có quyền thì chỉ xem menu. | bool | ✗ | ✗ (chỉ chủ) |
+| promo.edit | Tạo, bật/tắt khuyến mãi | Khuyến mãi máy tự áp, không ai giảm giá tay. | bool | ✗ | ✗ (chỉ chủ) |
 
 ### Nhóm 5: Báo cáo (report)
-| Quyền | Mô tả | Kiểu | NV | QL |
-|--------|-------|------|----|----|
-| report.revenue | Xem doanh thu | bool | ✗ | ✓ |
-| report.profit | Xem lãi lỗ | bool | ✗ | ✗ (chỉ chủ) |
-| report.fraud | Xem Gian lận | bool | ✗ | ✗ (chỉ chủ) |
+| Quyền | Nhãn | Giải thích | Kiểu | NV | QL |
+|--------|------|------------|------|----|----|
+| report.revenue | Xem doanh thu toàn quán | Thấy doanh thu, số đơn toàn quán ở Tổng quan và doanh thu từng người ở Chấm công. | bool | ✗ | ✓ |
+| report.profit | Xem lãi lỗ, giá vốn | Hiện khung Lãi lỗ hôm nay ở Tổng quan. | bool | ✗ | ✗ (chỉ chủ) |
+| report.fraud | Xem tab Gian lận | Tài liệu cách gian lận và cách phát hiện. | bool | ✗ | ✗ (chỉ chủ) |
 
 ### Nhóm 6: Nhân sự & cài đặt (staff)
-| Quyền | Mô tả | Kiểu | NV | QL |
-|--------|-------|------|----|----|
-| staff.clock | Chấm công | bool | ✗ | ✓ |
-| staff.create | Tạo tài khoản | bool | ✗ | ✗ (chỉ chủ) |
-| staff.resetPin | Đặt lại PIN | bool | ✗ | ✗ (chỉ chủ) |
-| loyalty.create | Tạo thành viên mới | bool | ✓ | ✓ |
+| Quyền | Nhãn | Giải thích | Kiểu | NV | QL |
+|--------|------|------------|------|----|----|
+| staff.clock | Chấm công cho nhân viên | Bấm Chấm vào / Chấm ra. Không ai tự chấm cho mình. | bool | ✗ | ✓ |
+| staff.create | Tạo, sửa, khóa tài khoản nhân viên | Ở Cài đặt › Tài khoản: thêm nhân viên, đổi vai trò, khóa tài khoản. | bool | ✗ | ✗ (chỉ chủ) |
+| staff.resetPin | Đặt lại PIN | Đặt PIN mới khi nhân viên quên. Máy chỉ cho chủ cửa hàng làm việc này. | bool | ✗ | ✗ (chỉ chủ) |
 
 ## Quản lý vai trò (Role CRUD)
 
@@ -115,7 +117,7 @@ Chủ có thể:
 - **Sao chép vai trò** — từ vai trò có sẵn, sửa tên + điều chỉnh quyền
 - **Xóa vai trò** — nếu không còn ai đang dùng
 - **Đổi tên vai trò**
-- **So sánh 2 vai trò** — bảng so sánh cạnh nhau
+- **Bảng so sánh tất cả vai trò** — mọi quyền × mọi vai trò cạnh nhau, cuối bảng có mục **"Cố định, không chỉnh được"**: không nhận thanh toán thẻ; không ai giảm giá tay trên POS; máy tự trừ điểm khi khách đủ 100 điểm; phân quyền, tài khoản Quản lý chỉ Chủ; giá vốn, tài khoản ngân hàng, thuế, mức lệch két chấp nhận chỉ Chủ
 
 ## Chặn tự duyệt (SELF_BLOCK)
 

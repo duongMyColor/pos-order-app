@@ -103,7 +103,7 @@
 - Cài đặt > Phân quyền
 - Tạo/sao chép/sửa vai trò
 - Điều chỉnh hạn mức chi
-- So sánh 2 vai trò
+- Bảng so sánh tất cả vai trò (kèm việc cố định, không chỉnh được) — 13/12/2026 theo prototype
 
 ### Tài sản:
 - Sổ sách > ⚙ Thiết lập > Tài sản

@@ -1,7 +1,8 @@
 /**
  * Tạo mã ghép 6 số cho THIẾT BỊ ĐẦU TIÊN của quán (SEC-01): lúc đó chưa có máy nào đăng nhập
  * để vào Quản lý → "Thêm thiết bị". Các máy sau tạo mã trong Quản lý.
- *   npm run pair:code -- <kind> "<tên máy>" [--remote]      kind: pos | display | manage | print_bridge
+ *   npm run pair:code -- <kind> "<tên máy>" [--remote]      kind: pos | display | print_bridge
+ * Quản lý (/manage) không cần mã ghép — chỉ nhập PIN Chủ/QL (SEC-04).
  */
 import { execSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,7 +14,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const remote = args.includes('--remote');
 const [kind = 'pos', name = 'Máy quầy'] = args.filter((a) => !a.startsWith('--'));
-if (!['pos', 'display', 'manage', 'print_bridge'].includes(kind)) throw new Error('kind không hợp lệ');
+if (!['pos', 'display', 'print_bridge'].includes(kind)) throw new Error('kind không hợp lệ (pos | display | print_bridge). Quản lý không cần mã ghép.');
 const storeId = process.env.STORE_ID ?? '01938a00-0000-7000-8000-000000000001';
 const code = randomDigits(6);
 const t = Date.now();

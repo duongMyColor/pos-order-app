@@ -7,8 +7,8 @@ import { Hono, type Context } from 'hono';
 import {
   businessDate,
   ErrorCode,
-  LIMITS,
   numPerm,
+  type PermMatrix,
   ShiftCloseRequest,
   ShiftCountRequest,
   ShiftOpenRequest,
@@ -23,6 +23,7 @@ import { body, err, iso, now } from '../lib/http';
 import { consumeApprover, denyDisplay, permLevel, requirePerm, requireSession } from '../middleware/auth';
 import { idempotent } from '../middleware/idempotency';
 import { AuditType, auditStmt } from '../services/audit';
+import { cashDiffLimit } from '../services/store-settings';
 import { approvalInsert } from '../services/approvals';
 import { assertBookOpen } from '../services/books-lock';
 import { hub } from '../services/hub';
@@ -158,6 +159,7 @@ shiftRoutes.post('/shifts/:id/close', requirePerm('cash.close'), idempotent, asy
   if (req.keep_cash > req.counted_cash) throw err.rule(ErrorCode.VALIDATION, 'Để lại két không được lớn hơn tiền đếm');
   const handOver = req.counted_cash - req.keep_cash;
   const db = c.get('db');
+  const cashLimit = await cashDiffLimit(db, sh.store_id);
   const me = c.get('session');
   const t = now();
   const cashier = await db.select({ name: s.staff.name }).from(s.staff).where(eq(s.staff.id, sh.cashier_id)).get();
@@ -194,12 +196,12 @@ shiftRoutes.post('/shifts/:id/close', requirePerm('cash.close'), idempotent, asy
       approver: c.get('approver'),
       amount: diff,
       reason: req.note ?? '',
-      // Lệch quá 20.000₫ → báo chủ (Tổng quan đọc cờ này).
-      data: { ...sum, counted: req.counted_cash, keep: req.keep_cash, hand_over: handOver, alert: Math.abs(diff) > LIMITS.CASH_DIFF_ALERT },
+      // Lệch quá mức chấp nhận (Cài đặt › Hạn mức, mặc định 20.000₫) → báo chủ (Tổng quan đọc cờ này).
+      data: { ...sum, counted: req.counted_cash, keep: req.keep_cash, hand_over: handOver, alert: Math.abs(diff) > cashLimit },
     }),
   ]);
   c.executionCtx.waitUntil(hub.pushPrint(c.env, sh.store_id, [{ job_id: jobId, order_id: null, payload }]).catch(() => undefined));
-  return c.json({ ok: true, expected: sum.expected, diff, hand_over: handOver, alert: Math.abs(diff) > LIMITS.CASH_DIFF_ALERT });
+  return c.json({ ok: true, expected: sum.expected, diff, hand_over: handOver, alert: Math.abs(diff) > cashLimit });
 });
 
 // EP-42: ghi khoản chi (expense.md). Vượt hạn mức → "Chờ duyệt" từ xa (approval-workflow.md), không chặn tại quầy.
@@ -282,6 +284,30 @@ shiftRoutes.post('/expenses', requirePerm('cash.expense'), idempotent, async (c)
   return c.json({ ok: true, status: over ? 'pending' : 'done', approval_id: approvalId, message: over ? 'Vượt hạn mức — đã gửi yêu cầu duyệt' : 'Đã chi' }, 201);
 });
 
+/**
+ * Nhãn cảnh báo Sổ chi (management-panel.md › Sổ chi hôm nay; theo prototype `expFlags`), chỉ khoản tiền két do người ghi tay:
+ * - `near_limit` "Sát hạn mức": số tiền từ 95% đến 100% hạn mức chi mỗi lần (cash.expLimit) của vai trò người ghi.
+ * - `split` "Có thể chia nhỏ": cùng người ghi có khoản tiền két khác cùng loại trong vòng 60 phút, cộng lại vượt hạn mức.
+ * Chủ (không giới hạn) và vai trò hạn mức 0 không gắn nhãn.
+ */
+export function expenseFlags(
+  rows: Array<{ id: string; staff_id: string; category: string; amount: number; source: string; ref_type: string | null; voided_at: number | null; status: string; created_at: number }>,
+  limitOf: (staffId: string) => number,
+): Map<string, Array<'near_limit' | 'split'>> {
+  const out = new Map<string, Array<'near_limit' | 'split'>>();
+  const live = rows.filter((e) => e.source === 'cash' && !e.ref_type && e.voided_at == null && e.status !== 'rejected');
+  for (const e of live) {
+    const L = limitOf(e.staff_id);
+    if (!(L > 0) || L >= Number.MAX_SAFE_INTEGER) continue;
+    const f: Array<'near_limit' | 'split'> = [];
+    if (e.amount >= L * 0.95 && e.amount <= L) f.push('near_limit');
+    const near = live.filter((x) => x !== e && x.staff_id === e.staff_id && x.category === e.category && Math.abs(x.created_at - e.created_at) <= 60 * 60_000);
+    if (near.length && near.reduce((a, x) => a + x.amount, e.amount) > L) f.push('split');
+    if (f.length) out.set(e.id, f);
+  }
+  return out;
+}
+
 shiftRoutes.get('/expenses', async (c) => {
   const db = c.get('db');
   const storeId = c.get('device').store_id;
@@ -290,9 +316,29 @@ shiftRoutes.get('/expenses', async (c) => {
   // NV order chỉ xem phiếu chi của mình.
   const own = me.base === 'staff' ? eq(s.expenses.staff_id, me.staff_id) : undefined;
   const rows = await db.select().from(s.expenses).where(and(eq(s.expenses.store_id, storeId), eq(s.expenses.business_date, day), own)).orderBy(desc(s.expenses.created_at)).all();
-  const staff = await db.select({ id: s.staff.id, name: s.staff.name }).from(s.staff).where(eq(s.staff.store_id, storeId)).all();
+  const [staff, roles] = await Promise.all([
+    db.select({ id: s.staff.id, name: s.staff.name, role_id: s.staff.role_id }).from(s.staff).where(eq(s.staff.store_id, storeId)).all(),
+    db.select({ id: s.roles.id, base: s.roles.base, permissions: s.roles.permissions }).from(s.roles).where(eq(s.roles.store_id, storeId)).all(),
+  ]);
+  const flags = expenseFlags(rows, (staffId) => {
+    const st = staff.find((y) => y.id === staffId);
+    const r = roles.find((y) => y.id === st?.role_id);
+    if (!r) return 0;
+    try {
+      return numPerm(JSON.parse(r.permissions) as PermMatrix, 'cash.expLimit', r.base);
+    } catch {
+      return 0;
+    }
+  });
   return c.json({
-    items: rows.map((x) => ({ ...x, staff_name: staff.find((y) => y.id === x.staff_id)?.name ?? '', created_at: iso(x.created_at), updated_at: iso(x.updated_at), voided_at: x.voided_at ? iso(x.voided_at) : null })),
+    items: rows.map((x) => ({
+      ...x,
+      staff_name: staff.find((y) => y.id === x.staff_id)?.name ?? '',
+      flags: flags.get(x.id) ?? [],
+      created_at: iso(x.created_at),
+      updated_at: iso(x.updated_at),
+      voided_at: x.voided_at ? iso(x.voided_at) : null,
+    })),
     next_cursor: null,
   });
 });

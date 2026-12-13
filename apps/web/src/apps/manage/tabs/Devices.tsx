@@ -24,35 +24,50 @@ export default function Devices() {
     onSuccess: () => (toast('Đã thu hồi thiết bị'), void qc.invalidateQueries({ queryKey: ['devices'] })),
     onError: (e) => toast(errorMessage(e), 'danger'),
   });
+  const items = q.data?.items ?? [];
+  const liveItems = items.filter((d) => !d.revoked_at);
+  const revoked = items.filter((d) => d.revoked_at);
+  const [showRevoked, setShowRevoked] = useState(false);
+  const [open, setOpen] = useState(false);
+  const list = showRevoked ? items : liveItems;
   return (
-    <div className="flex flex-col gap-3">
-      <div>
-        <Button variant="primary" onClick={() => setAdding(true)}>+ Thêm thiết bị</Button>
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2 border-t border-line pt-2">
+        <button type="button" aria-expanded={open} className="text-left" onClick={() => setOpen((v) => !v)}>
+          Thiết bị đã ghép <span className="text-muted">· {liveItems.length} đang dùng</span> <span className="text-sm font-semibold text-info">{open ? 'Ẩn ▴' : 'Xem ▾'}</span>
+        </button>
+        <Button size="sm" onClick={() => setAdding(true)}>+ Thêm thiết bị</Button>
       </div>
-      {q.data?.items.map((d) => (
-        <div key={d.id} className="flex flex-wrap items-center gap-3 rounded border border-line bg-surface px-3 py-2.5">
-          <div className="min-w-0 flex-1">
-            <div className="font-semibold">
-              {d.name} <span className="font-normal text-muted">· {KIND[d.kind] ?? d.kind}</span>
+      {open ? (
+      <div className="flex flex-col">
+        {list.map((d) => (
+          <div key={d.id} className="flex items-center gap-2 border-b border-dashed border-line py-1 last:border-b-0">
+            <div className="min-w-0 flex-1 truncate text-sm">
+              <b>{d.name}</b> <span className="text-muted">· {KIND[d.kind] ?? d.kind}{d.last_seen_at ? ` · hoạt động ${formatDateTime(Date.parse(d.last_seen_at))}` : ''}</span>
             </div>
-            <div className="text-sm text-muted">Ghép {formatDateTime(Date.parse(d.created_at))}{d.last_seen_at ? ` · hoạt động ${formatDateTime(Date.parse(d.last_seen_at))}` : ''}</div>
+            {d.revoked_at ? (
+              <Pill tone="danger">Đã thu hồi</Pill>
+            ) : (
+              <Button size="sm" variant="danger" onClick={() => window.confirm(`Thu hồi "${d.name}"? Máy sẽ bị xóa dữ liệu và phải ghép lại.`) && revoke.mutate(d.id)}>
+                Thu hồi
+              </Button>
+            )}
           </div>
-          {d.revoked_at ? (
-            <Pill tone="danger">Đã thu hồi</Pill>
-          ) : (
-            <Button size="sm" variant="danger" onClick={() => window.confirm(`Thu hồi "${d.name}"? Máy sẽ bị xóa dữ liệu và phải ghép lại.`) && revoke.mutate(d.id)}>
-              Thu hồi
-            </Button>
-          )}
-        </div>
-      ))}
+        ))}
+      </div>
+      ) : null}
+      {open && revoked.length ? (
+        <button type="button" className="self-start text-xs font-semibold text-info" onClick={() => setShowRevoked((v) => !v)}>
+          {showRevoked ? 'Ẩn máy đã thu hồi' : `Xem ${revoked.length} máy đã thu hồi`}
+        </button>
+      ) : null}
       {adding ? <AddDevice onClose={() => setAdding(false)} /> : null}
     </div>
   );
 }
 
 function AddDevice({ onClose }: { onClose: () => void }) {
-  const [kind, setKind] = useState<'pos' | 'display' | 'manage' | 'print_bridge'>('pos');
+  const [kind, setKind] = useState<'pos' | 'display' | 'print_bridge'>('pos');
   const [name, setName] = useState('Máy quầy');
   const [code, setCode] = useState<{ code: string; expires_at: string } | null>(null);
   const m = useMutation({
@@ -71,7 +86,7 @@ function AddDevice({ onClose }: { onClose: () => void }) {
       ) : (
         <div className="flex flex-col gap-3">
           <Field label="Loại thiết bị">
-            <Seg value={kind} onChange={setKind} options={[{ value: 'pos', label: 'POS' }, { value: 'display', label: 'Màn khách' }, { value: 'manage', label: 'Quản lý' }, { value: 'print_bridge', label: 'Máy in' }]} />
+            <Seg value={kind} onChange={setKind} options={[{ value: 'pos', label: 'POS' }, { value: 'display', label: 'Màn khách' }, { value: 'print_bridge', label: 'Máy in' }]} />
           </Field>
           <Field label="Tên máy">
             <Input value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />

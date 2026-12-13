@@ -8,7 +8,7 @@ import { z } from 'zod';
 import type { AppEnv } from '../env';
 import { schema } from '../db/client';
 import { body, err, iso, now } from '../lib/http';
-import { denyDisplay, requirePerm, requireSession } from '../middleware/auth';
+import { denyDisplay, requireBase, requirePerm, requireSession } from '../middleware/auth';
 import { idempotent } from '../middleware/idempotency';
 import { AuditType, auditStmt } from '../services/audit';
 import { approvalEffects, approvalInsert } from '../services/approvals';
@@ -27,7 +27,7 @@ stockRoutes.get('/stock', async (c) => {
   const owner = c.get('session').base === 'owner';
   const day = c.req.query('date') ?? businessDate(now());
   const [prods, logs] = await db.batch([
-    db.select().from(s.finishedProducts).where(eq(s.finishedProducts.store_id, storeId)),
+    db.select().from(s.finishedProducts).where(eq(s.finishedProducts.store_id, storeId)).orderBy(sql`rowid`),
     db.select().from(s.stockLogs).where(and(eq(s.stockLogs.store_id, storeId), eq(s.stockLogs.business_date, day))).orderBy(desc(s.stockLogs.created_at)),
   ]);
   return c.json({
@@ -42,6 +42,8 @@ stockRoutes.get('/stock', async (c) => {
       meal: p.meal,
       keep: p.keep,
       off: p.off,
+      /** Lần gần nhất tồn về 0 do bán (cột "Hết hàng lúc"). */
+      sold_out_at: p.sold_out_at ? iso(p.sold_out_at) : null,
       ...(owner ? { cost: p.cost } : {}),
     })),
     logs: logs.map((l) => ({ ...l, created_at: iso(l.created_at), updated_at: iso(l.updated_at), voided_at: l.voided_at ? iso(l.voided_at) : null })),
@@ -275,7 +277,7 @@ stockRoutes.post('/stock/checks', requirePerm('stock.close'), idempotent, async 
   const done = await db.select({ id: s.stockCounts.id }).from(s.stockCounts).where(and(eq(s.stockCounts.store_id, storeId), eq(s.stockCounts.business_date, day))).get();
   if (done) throw err.conflict(ErrorCode.CONFLICT, 'Hôm nay đã chốt kho');
   const [prods, ins] = await db.batch([
-    db.select().from(s.finishedProducts).where(eq(s.finishedProducts.store_id, storeId)),
+    db.select().from(s.finishedProducts).where(eq(s.finishedProducts.store_id, storeId)).orderBy(sql`rowid`),
     db
       .select({ product_id: s.stockLogs.product_id, qty: sql<number>`coalesce(sum(${s.stockLogs.qty}), 0)` })
       .from(s.stockLogs)
@@ -348,7 +350,7 @@ stockRoutes.get('/stock/suggest', async (c) => {
   const tomorrow = businessDate(t + 86_400_000);
   const lastWeekSame = businessDate(t + 86_400_000 - 7 * 86_400_000);
   const [prods, sum, counts, pre] = await db.batch([
-    db.select().from(s.finishedProducts).where(eq(s.finishedProducts.store_id, storeId)),
+    db.select().from(s.finishedProducts).where(eq(s.finishedProducts.store_id, storeId)).orderBy(sql`rowid`),
     db.select().from(s.dailySummaries).where(and(eq(s.dailySummaries.store_id, storeId), eq(s.dailySummaries.business_date, lastWeekSame))),
     db.select().from(s.stockCounts).where(and(eq(s.stockCounts.store_id, storeId), eq(s.stockCounts.business_date, lastWeekSame))),
     db.select({ id: s.orders.id }).from(s.orders).where(and(eq(s.orders.store_id, storeId), eq(s.orders.type, 'preorder'), eq(s.orders.status, 'new'), sql`${s.orders.pickup_at} >= ${startOfBusinessDay(tomorrow)}`, sql`${s.orders.pickup_at} < ${startOfBusinessDay(tomorrow) + 86_400_000}`)),
@@ -367,19 +369,73 @@ stockRoutes.get('/stock/suggest', async (c) => {
     items: prods.map((p) => {
       const cnt = counts.find((x) => x.product_id === p.id);
       let base = sold[p.id] ?? 0;
+      const lastWeek = base;
       const notes: string[] = [];
       // Hết sớm (chốt kho tuần trước còn 0) → +15%; hàng bỏ > 5% → −10%.
       if (cnt && cnt.actual_qty === 0 && base > 0) {
         base = Math.round(base * 1.15);
-        notes.push('Hết sớm tuần trước: +15%');
+        notes.push('hết sớm → +15%');
       } else if (cnt && cnt.in_qty > 0 && cnt.discard_qty * 1000 > cnt.in_qty * 50) {
         base = Math.round(base * 0.9);
-        notes.push('Bỏ > 5%: −10%');
+        notes.push('bỏ > 5% → −10%');
       }
       const preQ = preGrams.get(p.id) ?? 0;
-      if (preQ) notes.push(`Đơn hẹn: +${preQ} g`);
+      if (preQ) notes.push(`đơn hẹn +${preQ} g`);
       const grams = base + preQ;
-      return { product_id: p.id, name: p.name, grams, con: p.per_con ? Math.ceil(grams / p.per_con) : null, notes };
+      return { product_id: p.id, name: p.name, grams, con: p.per_con ? Math.ceil(grams / p.per_con) : null, sold_last_week: lastWeek, notes };
     }),
   });
+});
+
+// ---------------------------------------------------------------- Danh mục & ngưỡng (Kho › Danh mục & ngưỡng, theo prototype)
+// Chủ: thêm / sửa / ngưng mặt hàng, giá vốn/kg (SEC-10). QL: chỉ sửa tên, ngưỡng sắp hết, giữ qua đêm. Mọi thay đổi ghi nhật ký kiểm soát.
+const mgrOrOwner = requireBase('owner', 'manager');
+const ProductCreate = z.object({
+  name: z.string().trim().min(1).max(60),
+  /** Gram mỗi con; null = bán theo kg. */
+  per_con: z.number().int().min(1).max(100_000).nullable(),
+  low: z.number().int().min(0).max(1_000_000),
+  keep: z.boolean().default(false),
+  cost: z.number().int().min(0).max(100_000_000).default(0),
+});
+stockRoutes.post('/stock/products', requireBase('owner'), async (c) => {
+  const req = await body(c, ProductCreate);
+  const db = c.get('db');
+  const storeId = c.get('device').store_id;
+  const me = c.get('session');
+  const t = now();
+  const id = uuidv7(t);
+  const cost = me.base === 'owner' ? req.cost : 0;
+  await db.batch([
+    db.insert(s.finishedProducts).values({ id, store_id: storeId, name: req.name, per_con: req.per_con, low: req.low, keep: req.keep, cost, qty: 0, created_at: t, updated_at: t }),
+    auditStmt(db, { store_id: storeId, type: AuditType.PRODUCT_EDIT, at: t, staff: { id: me.staff_id, name: me.staff_name }, reason: `Thêm mặt hàng kho ${req.name}` }),
+  ]);
+  return c.json({ ok: true, id }, 201);
+});
+
+const ProductPatch = ProductCreate.partial().extend({ off: z.boolean().optional() });
+stockRoutes.patch('/stock/products/:id', mgrOrOwner, async (c) => {
+  const req = await body(c, ProductPatch);
+  const db = c.get('db');
+  const storeId = c.get('device').store_id;
+  const me = c.get('session');
+  const id = c.req.param('id');
+  const cur = await db.select().from(s.finishedProducts).where(and(eq(s.finishedProducts.store_id, storeId), eq(s.finishedProducts.id, id))).get();
+  if (!cur) throw err.notFound('Không tìm thấy mặt hàng');
+  if (me.base !== 'owner' && (req.cost !== undefined || req.off !== undefined || (req.per_con !== undefined && req.per_con !== cur.per_con))) {
+    throw err.forbidden(ErrorCode.FORBIDDEN, 'Giá vốn, kg mỗi con, ngưng mặt hàng do chủ cửa hàng làm');
+  }
+  const changes = Object.entries(req).filter(([k, v]) => v !== undefined && (cur as Record<string, unknown>)[k] !== v);
+  if (!changes.length) return c.json({ ok: true, id });
+  const t = now();
+  const LABEL: Record<string, string> = { name: 'tên', per_con: 'g/con', low: 'ngưỡng (g)', keep: 'giữ qua đêm', cost: 'giá vốn/kg', off: 'ngưng' };
+  await db.batch([
+    db.update(s.finishedProducts).set({ ...Object.fromEntries(changes), updated_at: t }).where(and(eq(s.finishedProducts.store_id, storeId), eq(s.finishedProducts.id, id))),
+    auditStmt(db, {
+      store_id: storeId, type: AuditType.PRODUCT_EDIT, at: t, staff: { id: me.staff_id, name: me.staff_name },
+      reason: `${cur.name}: ${changes.map(([k, v]) => `${LABEL[k] ?? k} ${String((cur as Record<string, unknown>)[k] ?? '—')} → ${String(v ?? '—')}`).join(', ')}`,
+    }),
+  ]);
+  if (req.off !== undefined) c.executionCtx.waitUntil(hub.broadcast(c.env, storeId, [{ type: 'stock.changed', data: { product_id: id, qty: cur.qty, off: req.off } }]).catch(() => undefined));
+  return c.json({ ok: true, id });
 });

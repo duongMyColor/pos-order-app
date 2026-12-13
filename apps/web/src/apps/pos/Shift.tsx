@@ -37,6 +37,8 @@ export function ShiftScreen() {
   const [keep, setKeep] = useState('');
   const [busy, setBusy] = useState(false);
   const canClose = hasPerm('cash.close') === 'yes';
+  // Mức lệch két chấp nhận: Cài đặt › Hạn mức (stores.cash_diff_limit trong /bootstrap).
+  const cashLimit = (catalog?.store as { cash_diff_limit?: number } | undefined)?.cash_diff_limit ?? LIMITS.CASH_DIFF_ALERT;
 
   useEffect(() => {
     void refreshShift().catch(() => undefined);
@@ -146,9 +148,9 @@ export function ShiftScreen() {
               <Input num inputMode="numeric" value={counted ? formatMoney(countedV) : ''} onChange={(e) => setCounted(e.target.value)} />
             </Field>
             {diff != null ? (
-              <InfoBox tone={diff === 0 ? 'info' : Math.abs(diff) <= LIMITS.CASH_DIFF_ALERT ? 'warn' : 'danger'}>
+              <InfoBox tone={diff === 0 ? 'info' : Math.abs(diff) <= cashLimit ? 'warn' : 'danger'}>
                 {diff === 0 ? 'Khớp' : diff > 0 ? `Thừa ${formatVnd(diff)}` : `Thiếu ${formatVnd(-diff)}`}
-                {Math.abs(diff) > LIMITS.CASH_DIFF_ALERT ? ' — lệch quá 20.000₫, máy sẽ báo chủ' : ''}
+                {Math.abs(diff) > cashLimit ? ` — lệch quá ${formatVnd(cashLimit)}, máy sẽ báo chủ` : ''}
               </InfoBox>
             ) : null}
             <Field label={diff ? 'Lý do lệch (bắt buộc)' : 'Ghi chú'}>

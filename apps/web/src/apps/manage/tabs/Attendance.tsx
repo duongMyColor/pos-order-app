@@ -5,9 +5,12 @@
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { uuidv7 } from '@pos/shared';
-import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Tabs, toast } from '../../../design-system/components';
+import { formatVnd, uuidv7 } from '@pos/shared';
+import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, toast } from '../../../design-system/components';
 import { api, errorMessage, getAuth } from '../../../shared/api';
+import { Panel } from '../sections/Panel';
+import { Tbl, Td, Th } from '../sections/config/table';
+import { isManager } from '../session';
 
 interface Entry {
   id: string;
@@ -22,7 +25,8 @@ interface AttendanceData {
   month: string;
   today: string;
   me: string;
-  staff: Array<{ id: string; name: string; role: string; working: boolean; open_id: string | null; entries: Entry[] }>;
+  /** sales: đơn đã bán hôm nay do NV này nhận — null khi người xem không có quyền xem doanh thu (report.revenue). */
+  staff: Array<{ id: string; name: string; role: string; working: boolean; open_id: string | null; entries: Entry[]; sales?: { orders: number; revenue: number } | null }>;
   forgotten: Array<Entry & { name: string }>;
   sheet: Array<{ staff_id: string; name: string; days: Record<string, number>; work_days: number; total_hours: number }>;
 }
@@ -46,24 +50,39 @@ export function ForgotClockOutWarning() {
   if (!list.length) return null;
   return (
     <div className="rounded border border-warn bg-warn-soft p-3 text-sm text-warn">
-      <b>Quên ra ca:</b> {list.map((x) => `${x.name} (vào ${x.day.slice(8)}/${x.day.slice(5, 7)} ${hhmm(x.in_at)})`).join(', ')} — vào NV › Chấm công để sửa giờ ra.
+      <b>Quên ra ca:</b> {list.map((x) => `${x.name} (vào ${x.day.slice(8)}/${x.day.slice(5, 7)} ${hhmm(x.in_at)})`).join(', ')} — vào Cài đặt › Chấm công hôm nay để sửa giờ ra.
     </div>
   );
 }
 
+/** Thẻ "Chấm công hôm nay" (ui/management-panel.md › Cài đặt mục 1) — bảng gọn, link sang Bảng giờ công. */
 export default function Attendance() {
   const [tab, setTab] = useState<'today' | 'sheet'>('today');
   return (
-    <div className="flex flex-col gap-3">
-      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'today', label: 'Chấm công hôm nay' }, { value: 'sheet', label: 'Bảng giờ công' }]} />
+    <Panel
+      title={tab === 'today' ? 'Chấm công hôm nay' : 'Bảng giờ công'}
+      action={
+        <Button size="sm" variant="ghost" className="text-info" onClick={() => setTab(tab === 'today' ? 'sheet' : 'today')}>
+          {tab === 'today' ? 'Bảng giờ công →' : '← Chấm công hôm nay'}
+        </Button>
+      }
+    >
       {tab === 'today' ? <Today /> : <Sheet />}
-    </div>
+    </Panel>
   );
+}
+
+/** Giờ làm hôm nay của 1 NV: cộng các lượt trong ngày, lượt đang mở tính tới bây giờ. */
+function workedHours(entries: Entry[], today: string): number {
+  const now = Date.now();
+  const ms = entries.filter((e) => e.day === today).reduce((a, e) => a + Math.max(0, (e.out_at ? Date.parse(e.out_at) : now) - Date.parse(e.in_at)), 0);
+  return Math.round(ms / 360_000) / 10;
 }
 
 function Today() {
   const qc = useQueryClient();
   const q = useAttendance();
+  const staffQ = useQuery({ queryKey: ['staff'], queryFn: () => api<{ items: Array<{ id: string; shift: string | null }> }>('GET', '/staff'), enabled: isManager() });
   const [edit, setEdit] = useState<(Entry & { name: string }) | null>(null);
   const clock = useMutation({
     mutationFn: (staffId: string) => {
@@ -79,51 +98,79 @@ function Today() {
   if (q.isLoading) return <div className="text-muted">Đang tải…</div>;
   if (q.error) return <InfoBox>{errorMessage(q.error)}</InfoBox>;
   const d = q.data!;
+  const shiftOf = (id: string) => staffQ.data?.items.find((x) => x.id === id)?.shift ?? null;
+  const showSales = d.staff.some((x) => x.sales != null);
   return (
     <div className="flex flex-col gap-3">
       <ForgotClockOutWarning />
-      <div className="text-sm text-muted">Bấm "Vào ca" / "Ra ca" cho từng người. Không ai tự chấm công cho mình.</div>
-      {!d.staff.length ? <EmptyState>Chưa có nhân viên</EmptyState> : null}
-      {d.staff.map((st) => {
-        const self = st.id === d.me;
-        const forgot = d.forgotten.find((f) => f.staff_id === st.id);
-        return (
-          <div key={st.id} className="flex flex-col gap-2 rounded border border-line bg-surface p-3">
-            <div className="flex items-center gap-2">
-              <div className="min-w-0 flex-1">
-                <div className="font-semibold">{st.name}</div>
-                <div className="text-xs text-muted">{st.role}</div>
-              </div>
-              {st.working ? <Pill tone="ready">Đang trong ca</Pill> : null}
-              {forgot ? <Pill tone="low">Quên ra ca</Pill> : null}
-              <Button
-                variant={st.working ? 'default' : 'primary'}
-                disabled={self || clock.isPending}
-                title={self ? 'Không tự chấm công cho mình' : undefined}
-                onClick={() => clock.mutate(st.id)}
-              >
-                {st.working ? 'Ra ca' : 'Vào ca'}
-              </Button>
-            </div>
-            {[...(forgot ? [forgot] : []), ...st.entries].map((e) => (
-              <div key={e.id} className="flex items-center gap-2 text-sm">
-                <span className="tabular-nums">
-                  {e.day !== d.today ? `${e.day.slice(8)}/${e.day.slice(5, 7)} ` : ''}
-                  {hhmm(e.in_at)} – {hhmm(e.out_at)}
-                </span>
-                {e.edited ? <Pill tone="low">Đã sửa</Pill> : null}
-                {e.note ? <span className="truncate text-xs text-muted">{e.note}</span> : null}
-                <span className="flex-1" />
-                {!self ? (
-                  <Button size="sm" variant="ghost" onClick={() => setEdit({ ...e, name: st.name })}>
-                    Sửa giờ
-                  </Button>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        );
-      })}
+      {!d.staff.length ? (
+        <EmptyState>Chưa có nhân viên</EmptyState>
+      ) : (
+        <Tbl minWidth={showSales ? 760 : 620}>
+          <thead>
+            <tr>
+              <Th>Nhân viên</Th>
+              <Th>Vào</Th>
+              <Th>Ra</Th>
+              <Th r>Giờ làm</Th>
+              {showSales ? <Th r>Đơn · Doanh thu</Th> : null}
+              <Th />
+            </tr>
+          </thead>
+          <tbody>
+            {d.staff.map((st) => {
+              const self = st.id === d.me;
+              const forgot = d.forgotten.find((f) => f.staff_id === st.id);
+              const today = st.entries.filter((e) => e.day === d.today).sort((a, b) => a.in_at.localeCompare(b.in_at));
+              const first = today[0];
+              const last = today[today.length - 1];
+              const editable = forgot ?? last;
+              const shift = shiftOf(st.id);
+              return (
+                <tr key={st.id}>
+                  <Td>
+                    <b>{st.name}</b>
+                    <div className="text-xs text-muted">
+                      {st.role}
+                      {shift ? ` · ca ${shift}` : ''}
+                    </div>
+                  </Td>
+                  <Td className="tabular-nums">
+                    {forgot ? (
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        {forgot.day.slice(8)}/{forgot.day.slice(5, 7)} {hhmm(forgot.in_at)} <Pill tone="low">Quên ra ca</Pill>
+                      </span>
+                    ) : first ? (
+                      hhmm(first.in_at)
+                    ) : (
+                      '—'
+                    )}
+                    {today.some((e) => e.edited) ? <Pill tone="low" className="ml-1.5">Đã sửa</Pill> : null}
+                  </Td>
+                  <Td className="tabular-nums">{st.working ? <Pill tone="ready">Đang làm</Pill> : last?.out_at ? hhmm(last.out_at) : '—'}</Td>
+                  <Td r>{hoursText(workedHours(st.entries, d.today))}h</Td>
+                  {showSales ? (
+                    <Td r className="whitespace-nowrap">{st.sales?.orders ? `${st.sales.orders} · ${formatVnd(st.sales.revenue)}` : <span className="text-muted">—</span>}</Td>
+                  ) : null}
+                  <Td r className="whitespace-nowrap">
+                    <span className="inline-flex gap-1.5">
+                      {editable && !self ? (
+                        <Button size="sm" variant="ghost" onClick={() => setEdit({ ...editable, name: st.name })}>
+                          Sửa giờ
+                        </Button>
+                      ) : null}
+                      <Button size="sm" disabled={self || clock.isPending} title={self ? 'Không tự chấm công cho mình' : undefined} onClick={() => clock.mutate(st.id)}>
+                        {st.working ? 'Chấm ra' : 'Chấm vào'}
+                      </Button>
+                    </span>
+                  </Td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </Tbl>
+      )}
+      <span className="text-xs text-muted">Quản lý bấm Chấm vào / Chấm ra cho từng người. Không ai tự chấm công cho mình. Sửa giờ phải ghi lý do.</span>
       {edit ? <EditModal entry={edit} onClose={() => setEdit(null)} /> : null}
     </div>
   );

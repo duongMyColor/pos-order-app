@@ -1,6 +1,7 @@
 # Sổ sách & Báo cáo tài chính
 
 > Status: Draft | Priority: P1 | Depends on: shift-cashier.md, payment.md, expense.md
+> 13/12/2026 — Chủ dự án duyệt làm giống prototype: Giá vốn tách dòng con, hộp thoại Chi tiết, kỳ dùng chung (mặc định 7 ngày), NV bồi thường từ Sổ thu chi, Số dư đầu / Thuế sửa ngay trong tab, ghi app trả và đối chiếu trại trong tab Công nợ, Thuế từ đầu năm + dự báo, danh sách khóa tháng.
 
 ## Tổng quan
 
@@ -39,7 +40,7 @@ Hiện khi chưa cài đủ 4 mục:
 3. Tỷ lệ thuế — GTGT + TNCN
 4. Tài sản (lò, tủ, xe…) — Khấu hao
 
-Banner ẩn được. Các mục vẫn ở ⚙ Thiết lập.
+Banner ẩn được. Các mục vẫn ở ⚙ Thiết lập. Bấm "Chi phí cố định hằng tháng" → mở Quản lý › Cài đặt. Mục Tài sản xong khi đã có ≥ 1 tài sản hoặc Chủ bấm "✓ Danh sách đã đủ" (ghi nhật ký).
 
 ## 22 Nhóm bút toán (BK_G)
 
@@ -92,7 +93,11 @@ Banner ẩn được. Các mục vẫn ở ⚙ Thiết lập.
    ± Điều chỉnh                 (dieuchinh)
 2. = Doanh thu thuần
 
-   − Giá vốn (thịt × giá mua bình quân + NL theo tiền nhập trong kỳ + hàng bỏ; NL theo định mức: mở rộng sau)
+   − Giá vốn (tiền hàng đã bán) — dòng con (chỉ hiện dòng ≠ 0):
+     · Từng loại thịt "X đã bán"    (thịt × giá mua bình quân)
+     · Nguyên liệu theo tiền nhập trong kỳ (8 loại lớn nhất + "Nguyên liệu khác",
+       gồm cả nhập NL ghi ở Sổ chi; NL theo định mức: mở rộng sau)
+     · Thịt bỏ đi · Nhân viên ăn ca · Hao hụt khi chốt kho
 3. = Lãi gộp
 
    − Chi phí hoạt động:
@@ -106,7 +111,7 @@ Banner ẩn được. Các mục vẫn ở ⚙ Thiết lập.
      ± Điều chỉnh                  (dieuchinh)
 4. = Lãi trước thuế
 
-   − Thuế ước tính (rate × doanh thu)
+   − Thuế ước tính {GTGT+TNCN}% (VD "Thuế ước tính 4,5%"; rate × doanh thu)
 5. = Lãi sau thuế
 ```
 
@@ -117,18 +122,24 @@ Chủ cài 1 lần:
 - Điện nước internet (util): VD 3.000.000₫
 - Khác (other): VD 1.000.000₫
 
-Nếu tháng chưa ghi thực chi → máy tạm phân bổ theo ngày. Khi ghi thực chi → dùng số thực.
+Nếu tháng chưa ghi thực chi → máy tạm phân bổ theo ngày. Khi ghi thực chi → dùng số thực. Mỗi dòng chi phí cố định ghi chú nguồn số: "thực chi" / "phân bổ" / "thực chi + phân bổ".
+
+### Chi tiết:
+Các dòng Doanh thu, Phí app, Giá vốn, Lãi gộp và các nhóm chi phí có nút "Chi tiết ›" mở hộp thoại (tiêu đề kèm kỳ, cao tối đa 70% màn hình, cuộn):
+- **Lãi gộp**: cách tính, món lãi nhiều nhất, lãi gộp từng ngày
+- **Giá vốn**: cách tính, các thành phần, giá vốn từng ngày
+- **Nhóm khác**: danh sách dòng sổ (Thừa/thiếu quỹ gồm cả NV bồi thường)
 
 ### So sánh kỳ trước:
-- Mỗi dòng hiện % tăng/giảm so với kỳ trước cùng số ngày
-- Kỳ: Hôm nay | 7 ngày | Tháng này | Tháng trước | Tùy chọn
+- Mỗi dòng hiện % tăng/giảm so với kỳ trước cùng số ngày; % làm tròn số nguyên
+- Kỳ dùng chung cho các tab, mặc định 7 ngày: Hôm nay | 7 ngày | Tháng này | Tháng trước | Tùy chọn
 
 ### Báo cáo phụ:
 - **Điểm hòa vốn**: Mỗi ngày cần bán tối thiểu X₫ (≈ Y con vịt). Công thức: (cố định/30 + khấu hao/30 + vận hành TB/ngày) ÷ tỷ lệ lãi gộp
 - **Doanh thu theo kênh**: Counter, Dine-in, Table, Delivery, Preorder
 - **Kiểm tra chéo giá vốn**: So giá vốn theo tiền mua (tồn đầu + mua − tồn cuối) vs giá vốn máy tính theo món bán. Chênh ≤3% = khớp, 3-6% = cần xem, >6% = có vấn đề
-- **Lãi gộp theo món**: Doanh thu − giá vốn từng món, % lãi, phần trong tổng lãi
-- **Theo ngày**: Bảng ngày × (doanh thu, đơn, tiền mặt, QR, app, lãi gộp, hao hụt, thịt thiếu, trạng thái sổ)
+- **Lãi gộp theo món**: Doanh thu − giá vốn từng món, % lãi, phần trong tổng lãi. Món chưa có giá vốn hiện "—", xếp cuối
+- **Theo ngày**: Bảng ngày × (doanh thu, đơn, tiền mặt, QR, app, lãi gộp, hao hụt, thịt thiếu, trạng thái sổ); chỉ hiện ngày có số liệu; lãi gộp = doanh thu − phí app − giá vốn của ngày
 
 ## 2. Sổ thu chi (tab so)
 
@@ -141,15 +152,17 @@ Ghi chép mọi dòng tiền thu/chi.
 - **Tổng**: Số dòng, Tổng thu, Tổng chi, Chênh lệch
 
 ### Mỗi dòng hiện:
-- Thời gian, nhóm (BK_G), diễn giải, chứng từ, quỹ, số tiền, người ghi, nguồn (auto/manual/adj)
+- Thời gian, diễn giải, dòng phụ nhóm (BK_G) · chứng từ · quỹ · người ghi, số tiền, nguồn (auto/manual/adj); ảnh phiếu là nút xem ảnh riêng
 - Trạng thái: bình thường / đã hủy / đã sửa
 - Nhập tay: pill "Nhập tay". Điều chỉnh: pill "Điều chỉnh"
 
 ### Thao tác trên dòng:
 - **Ngày chưa khóa**: Sửa / Xóa (xóa cần bấm 2 lần)
-- **Ngày đã khóa**: Chỉ có nút "Điều chỉnh" → tạo dòng điều chỉnh mới
+- **Ngày đã khóa**: Chỉ dòng đã lưu (nhập tay, điều chỉnh, chuyển quỹ, dòng máy ghi cần lưu) có nút "Điều chỉnh" → tạo dòng điều chỉnh mới
 - **Dòng chuyển quỹ**: Không sửa, chỉ xóa rồi tạo lại
 - **Dòng auto**: Không sửa/xóa
+- **Dòng thiếu quỹ khi chốt ca** (chenhquy): nút "NV bồi thường" → ghi dòng `boithuong` (tiền mặt, `ref_type` = `shift_comp`), mỗi ca 1 lần; đã ghi → hiện "NV đã bồi thường"
+- **Dòng mua tài sản**: hiện "Ở Tài sản" (sửa ở tab Tài sản)
 
 ### Form thêm khoản:
 - Thu: thukhac, von, appve
@@ -178,8 +191,8 @@ Theo dõi dòng tiền theo quỹ: **Tiền mặt** hoặc **Ngân hàng**.
 4. Lịch sử đối chiếu gần đây
 
 ### Số dư đầu quỹ (tab sodu):
-- Nhập 1 lần: Tiền mặt (két) + Ngân hàng
-- Sửa về sau: bắt buộc ghi lý do (vì ảnh hưởng toàn bộ Sổ quỹ)
+- Chủ nhập ngay trong tab: Ngày bắt đầu (chỉ lần đầu), Tiền mặt (két), Ngân hàng, Lý do
+- Lý do bắt buộc từ lần sửa thứ 2 (vì ảnh hưởng toàn bộ Sổ quỹ)
 
 ## 4. Công nợ (tab no)
 
@@ -190,14 +203,15 @@ Theo dõi dòng tiền theo quỹ: **Tiền mặt** hoặc **Ngân hàng**.
 - Trả nợ: chọn Chuyển khoản hoặc Tiền két → máy tự ghi Sổ chi
 
 ### App còn nợ quán:
-- Tổng tiền Grab/Shopee chưa trả (đơn app − phí − số app đã trả)
-- Nút "Ghi app đã trả": nhập số tiền + mã đối soát + app trừ thêm (nếu có)
+- Tổng tiền Grab/Shopee chưa trả (đơn app − phí − số app đã trả); dòng "Lần app trả gần nhất: N ngày trước"
+- Form "Ghi app đã trả" ngay trong tab: chọn app (nếu nhiều app) + số tiền + mã đối soát + app trừ thêm (nếu có)
 - Máy ghi dòng "App trả tiền về" vào quỹ Ngân hàng
-- Nút "App đã trả hết kỳ": ghi số còn lại nhỏ là phí app (khi chênh lệch ≤5% doanh thu app)
+- Nút "App đã trả hết kỳ" cho từng app (hiện khi còn nợ > 0 và ≤ 5% doanh thu app): ghi số còn lại nhỏ là phí app
 
 ### Đối chiếu trại (farmRecon):
-- Bảng: ngày, số con, tiền, người ghi, ảnh phiếu giao
-- So với hóa đơn trại → khớp hoặc lệch
+- Phiếu thịt sống chưa trả nhóm theo trại; mỗi trại 1 bảng: ngày, số con, tiền, người ghi, ảnh phiếu giao; dòng tổng "Máy ghi"
+- Nhập số con + tiền theo hóa đơn trại → khớp hoặc lệch
+- Chọn cách trả → "Đối chiếu & trả"
 
 ## 5. Thuế (tab thue)
 
@@ -208,6 +222,15 @@ Theo dõi dòng tiền theo quỹ: **Tiền mặt** hoặc **Ngân hàng**.
 - Ngưỡng (threshold): 1 tỷ/năm — dưới ngưỡng dùng mẫu S1a-HKD, trên ngưỡng dùng S2b/S2c
 - Tùy chọn: không tính đơn app vào doanh thu chịu thuế (exApp)
 - Chế độ: toàn bộ doanh thu (all) hoặc chỉ phần vượt ngưỡng (over)
+
+Chủ sửa cài đặt thuế ngay trong tab, ghi nhật ký.
+
+### Doanh thu từ đầu năm so với mốc:
+- Doanh thu từ 1/1, % so với mốc (threshold)
+- Dự báo cả năm = trung bình/ngày × 365; cảnh báo nếu vượt mốc
+- Thuế ước tính từ đầu năm
+- Doanh thu đơn app từ đầu năm
+- Ghi chú ngày bắt đầu có số liệu
 
 ### Mẫu sổ thuế:
 - **S1a-HKD**: Sổ doanh thu bán hàng (hộ dưới 1 tỷ/năm)
@@ -239,10 +262,11 @@ Theo Thông tư 152/2025/TT-BTC. Xuất CSV mở bằng Excel.
 ## 7. Khóa sổ (tab khoa)
 
 ### Khóa ngày:
-- Tự khóa khi bấm "Chốt ngày"
+- Tự khóa khi bấm "Chốt ngày" (ở Quản lý › Tổng quan); tab chỉ hiện số ngày đã khóa + ngày khóa gần nhất
 - Ngày đã khóa: không sửa/xóa dòng, chỉ có thể tạo dòng "Điều chỉnh"
 
 ### Khóa tháng:
+- Danh sách tháng từ ngày bắt đầu dùng sổ (tối đa 24 tháng), mỗi tháng: 🔒 + lãi + "Mở khóa…" / "Đang mở (tháng chưa hết)" / "Chưa khóa" + nút "Khóa sổ tháng"
 - Chỉ khóa tháng đã kết thúc
 - Khóa → snapshot lãi lỗ tháng đó (giữ nguyên)
 - Mở khóa: bắt buộc ghi lý do, ghi nhật ký

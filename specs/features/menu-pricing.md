@@ -1,6 +1,7 @@
 # Menu & Giá
 
 > Status: Draft | Priority: P0 | Depends on: data-model/entities.md
+> 13/12/2026 — Chủ dự án duyệt làm giống prototype: thêm mục Xóa món (xóa mềm); chỉ Chủ ngưng mặt hàng kho.
 
 ## Nguyên tắc
 
@@ -110,7 +111,7 @@ Chủ cài giá từng kênh cho từng đơn vị bán.
 - Khi kho = 0: hệ thống tự đổi trạng thái "Hết"
 - Món "Hết" hiện xám trên POS, không bấm được
 - NV có thể bật lại khi nhập lò thêm
-- Chủ/QL có thể "Ngưng" mặt hàng kho → món liên quan tự chuyển "Hết"
+- Chủ có thể "Ngưng" mặt hàng kho ([inventory.md](inventory.md)) → món liên quan tự chuyển "Hết"
 
 ## Thay đổi giá
 
@@ -120,6 +121,13 @@ Chủ cài giá từng kênh cho từng đơn vị bán.
 4. Lưu → có hiệu lực ngay
 5. Ghi nhật ký: ai sửa, giá cũ → mới, lúc nào
 6. Đơn đang mở giữ giá cũ
+
+## Xóa món
+
+1. Người có `menu.price` bấm [Xóa] ở Cài đặt › Menu & giá, ghi lý do
+2. **Xóa mềm** (`MenuItem.deleted_at`): món biến khỏi menu và POS, hóa đơn cũ vẫn giữ tên món
+3. Không xóa được khi món đang có trong đơn chưa xong, đang nằm trong khuyến mãi, hoặc là quà mốc 20 lần ([customer-loyalty.md](customer-loyalty.md))
+4. Ghi nhật ký: ai xóa, món nào, lý do
 
 ## Giá vốn (SIDE_COST)
 

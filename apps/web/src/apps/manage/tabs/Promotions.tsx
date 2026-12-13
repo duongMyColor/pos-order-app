@@ -5,11 +5,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { useState } from 'react';
-import { businessDate, formatPermille, formatVnd, type MenuItem, type MenuUnit, type OrderChannel, type Promotion, type PromoUnitQty } from '@pos/shared';
-import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Seg, Switch, Tabs, toast } from '../../../design-system/components';
+import { businessDate, formatPermille, formatVnd, POINTS, type MenuItem, type MenuUnit, type OrderChannel, type Promotion, type PromoUnitQty } from '@pos/shared';
+import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Seg, Switch, toast } from '../../../design-system/components';
 import { api, errorMessage } from '../../../shared/api';
+import { Panel } from '../sections/Panel';
+import { Tbl, Td, Th } from '../sections/config/table';
 import { can } from '../session';
-import { Card, IntInput, MoneyInput, PermilleInput, Section, Select, ToggleChips } from './form';
+import { IntInput, MoneyInput, PermilleInput, Select, ToggleChips } from './form';
 import { KpiCard } from './ui';
 
 type PromoRow = Promotion & { created_at: string };
@@ -37,29 +39,42 @@ function unitName(cat: Catalog | undefined, unitId: string) {
   return u && i ? `${i.name} ${u.name}` : unitId;
 }
 
-function describe(p: Promotion, cat: Catalog | undefined): string {
+/** Cột "Mức giảm". */
+function valueText(p: Promotion, cat: Catalog | undefined): string {
+  const list = (a: PromoUnitQty[] | null) => (a ?? []).map((x) => `${x.qty}× ${unitName(cat, x.unit_id)}`).join(' + ');
+  if (p.type === 'pct') return `${formatPermille(p.value)}${p.max_discount != null ? `, tối đa ${formatVnd(p.max_discount)}` : ''}`;
+  if (p.type === 'amt') return formatVnd(p.value);
+  if (p.type === 'gift') return `Tặng ${list(p.gift)}`;
+  return `Combo ${formatVnd(p.value)}`;
+}
+
+/** Cột "Điều kiện". */
+function conditionText(p: Promotion, cat: Catalog | undefined): string {
   const list = (a: PromoUnitQty[] | null) => (a ?? []).map((x) => `${x.qty}× ${unitName(cat, x.unit_id)}`).join(' + ');
   const parts: string[] = [];
-  if (p.type === 'pct') parts.push(`Giảm ${formatPermille(p.value)}${p.max_discount != null ? `, tối đa ${formatVnd(p.max_discount)}` : ''}`);
-  if (p.type === 'amt') parts.push(`Giảm ${formatVnd(p.value)}`);
-  if (p.type === 'gift') parts.push(`Mua ${list(p.buy)} tặng ${list(p.gift)}`);
-  if (p.type === 'combo') parts.push(`${list(p.combo)} = ${formatVnd(p.value)}`);
-  if (p.min_order) parts.push(`đơn từ ${formatVnd(p.min_order)}`);
+  if (p.type === 'gift') parts.push(`Mua ${list(p.buy)}`);
+  if (p.type === 'combo') parts.push(list(p.combo));
+  parts.push(p.min_order ? `Đơn từ ${formatVnd(p.min_order)}` : 'Mọi đơn');
   if (p.hours) parts.push(`${p.hours[0]}h–${p.hours[1]}h`);
   if (p.weekdays?.length) parts.push(p.weekdays.map((d) => WEEKDAYS[d - 1]?.label).join(','));
   if (p.channels?.length) parts.push(p.channels.map((c) => CHANNELS.find((x) => x.value === c)?.label ?? c).join(', '));
   if (p.start_date || p.end_date) parts.push(`${p.start_date ?? '…'} → ${p.end_date ?? '…'}`);
+  if (p.usage_limit != null || p.per_customer != null) parts.push(`Đã dùng ${p.used}${p.usage_limit != null ? `/${p.usage_limit}` : ''} lượt${p.per_customer != null ? `, ${p.per_customer} lượt/khách` : ''}`);
   return parts.join(' · ');
 }
 
+/** Thẻ "Khuyến mãi" (ui/management-panel.md › Cài đặt mục 7, chỉ Chủ — quyền promo.edit). */
 export default function Promotions() {
   const [tab, setTab] = useState<'list' | 'report'>('list');
-  if (can('promo.edit') !== 'yes') return <InfoBox tone="warn">Chỉ chủ quán quản lý khuyến mãi.</InfoBox>;
+  if (can('promo.edit') !== 'yes') return null;
   return (
-    <div className="flex flex-col gap-4">
-      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'list', label: 'Khuyến mãi' }, { value: 'report', label: 'Báo cáo KM' }]} />
+    <Panel
+      title="Khuyến mãi"
+      note="Máy tự áp chương trình có lợi nhất cho khách, không cộng dồn. Nhân viên và quản lý không giảm giá tay được."
+      action={<Seg value={tab} onChange={setTab} options={[{ value: 'list', label: 'Chương trình' }, { value: 'report', label: 'Báo cáo KM' }]} />}
+    >
       {tab === 'list' ? <PromoList /> : <PromoReport />}
-    </div>
+    </Panel>
   );
 }
 
@@ -76,40 +91,108 @@ function PromoList() {
   if (q.isLoading) return <EmptyState>Đang tải…</EmptyState>;
   if (!q.data) return <EmptyState>Không tải được khuyến mãi</EmptyState>;
   return (
-    <Section title={`Khuyến mãi (${q.data.items.length})`} action={<Button size="sm" variant="primary" onClick={() => setEdit('new')}>+ Tạo KM</Button>}>
-      <InfoBox>Máy tự áp KM có lợi nhất cho khách, không cộng dồn. NV không nhập giảm giá tay.</InfoBox>
-      {!q.data.items.length ? <EmptyState>Chưa có khuyến mãi</EmptyState> : null}
-      <div className="flex flex-col gap-2">
-        {q.data.items.map((p) => {
-          const expired = !!p.end_date && p.end_date < businessDate(Date.now());
-          const full = p.usage_limit != null && p.used >= p.usage_limit;
-          return (
-            <Card key={p.id} className={clsx(!p.active && 'opacity-70')}>
-              <div className="flex items-start gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2 font-semibold">
-                    {p.name}
+    <div className="flex flex-col gap-3">
+      <Tbl minWidth={680}>
+        <thead>
+          <tr>
+            <Th>Chương trình</Th>
+            <Th>Mức giảm</Th>
+            <Th>Điều kiện</Th>
+            <Th>Đang chạy</Th>
+            <Th />
+          </tr>
+        </thead>
+        <tbody>
+          {q.data.items.map((p) => {
+            const expired = !!p.end_date && p.end_date < businessDate(Date.now());
+            const full = p.usage_limit != null && p.used >= p.usage_limit;
+            return (
+              <tr key={p.id} className={clsx(!p.active && 'text-muted')}>
+                <Td>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <b className="text-fg">{p.name}</b>
                     <Pill tone="stock">{TYPE_LABEL[p.type]}</Pill>
                     {expired ? <Pill tone="danger">Hết hạn</Pill> : null}
                     {full ? <Pill tone="low">Hết lượt</Pill> : null}
                   </div>
-                  <div className="text-sm text-muted">{describe(p, cat.data)}</div>
-                  <div className="text-sm text-muted">
-                    Đã dùng {p.used}
-                    {p.usage_limit != null ? `/${p.usage_limit}` : ''} lượt{p.per_customer != null ? ` · ${p.per_customer} lượt/khách` : ''}
-                  </div>
-                </div>
-                <div className="flex flex-col items-end gap-2">
+                </Td>
+                <Td>{valueText(p, cat.data)}</Td>
+                <Td className="text-muted">{conditionText(p, cat.data)}</Td>
+                <Td>
                   <Switch checked={p.active} label={`Bật ${p.name}`} onChange={(v) => toggle.mutate({ id: p.id, active: v })} />
+                </Td>
+                <Td r>
                   <Button size="sm" onClick={() => setEdit(p)}>Sửa</Button>
-                </div>
-              </div>
-            </Card>
-          );
-        })}
-      </div>
+                </Td>
+              </tr>
+            );
+          })}
+          {/* Điểm tích lũy luôn chạy, không tắt được (customer-loyalty.md) — dòng cố định như prototype. */}
+          <tr>
+            <Td><b>Điểm tích lũy</b></Td>
+            <Td>{POINTS.REDEEM_POINTS} điểm = {formatVnd(POINTS.REDEEM_VALUE)}</Td>
+            <Td className="text-muted">Khách đủ {POINTS.REDEEM_POINTS} điểm thì máy tự trừ</Td>
+            <Td><Pill tone="ready">Luôn bật</Pill></Td>
+            <Td />
+          </tr>
+        </tbody>
+      </Tbl>
+      <QuickAdd onAdvanced={() => setEdit('new')} />
       {edit ? <PromoForm row={edit === 'new' ? null : edit} cat={cat.data} onClose={() => setEdit(null)} /> : null}
-    </Section>
+    </div>
+  );
+}
+
+/** Dòng thêm nhanh KM giảm % / giảm tiền (cùng API EP-61 như form đầy đủ). */
+function QuickAdd({ onAdvanced }: { onAdvanced: () => void }) {
+  const qc = useQueryClient();
+  const [name, setName] = useState('');
+  const [type, setType] = useState<'pct' | 'amt'>('pct');
+  const [pct, setPct] = useState<number | null>(null);
+  const [amount, setAmount] = useState<number | null>(null);
+  const [minOrder, setMinOrder] = useState<number | null>(null);
+  const [k, setK] = useState(0);
+  const value = type === 'pct' ? pct ?? 0 : amount ?? 0;
+  const ok = !!name.trim() && (type === 'pct' ? value >= 1 && value <= 1000 : value >= 1);
+  const m = useMutation({
+    mutationFn: () =>
+      api('POST', '/promotions', {
+        name: name.trim(), type, value, max_discount: null, min_order: minOrder ?? 0, buy: null, gift: null, combo: null,
+        hours: null, weekdays: null, channels: null, start_date: null, end_date: null, usage_limit: null, per_customer: null, active: true,
+      }),
+    onSuccess: () => {
+      toast('Đã tạo KM');
+      setName(''); setPct(null); setAmount(null); setMinOrder(null); setK((x) => x + 1);
+      void qc.invalidateQueries({ queryKey: ['promotions'] });
+      void qc.invalidateQueries({ queryKey: ['catalog'] });
+    },
+    onError: onErr,
+  });
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="grid grid-cols-[minmax(160px,1.3fr)_minmax(130px,1.3fr)_minmax(120px,1fr)_minmax(120px,1fr)_auto] items-end gap-2 max-[760px]:grid-cols-2">
+        <Field label="Tên chương trình">
+          <Input value={name} maxLength={60} placeholder="VD: Khai trương giảm 10%" onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="Kiểu giảm">
+          <Select value={type} onChange={(e) => setType(e.target.value as 'pct' | 'amt')}>
+            <option value="pct">Giảm %</option>
+            <option value="amt">Giảm tiền</option>
+          </Select>
+        </Field>
+        <Field label={type === 'pct' ? 'Mức giảm (%)' : 'Mức giảm (₫)'}>
+          {type === 'pct' ? <PermilleInput key={`p${k}`} value={pct} onChange={setPct} /> : <MoneyInput value={amount} onChange={setAmount} placeholder="30.000" />}
+        </Field>
+        <Field label="Đơn tối thiểu (₫)">
+          <MoneyInput value={minOrder} onChange={setMinOrder} placeholder="0" />
+        </Field>
+        <Button variant="primary" disabled={!ok || m.isPending} onClick={() => m.mutate()}>+ Thêm</Button>
+      </div>
+      <span className="text-sm text-muted">
+        Mọi lần thêm, bật, tắt khuyến mãi đều ghi vào nhật ký kiểm soát.{' '}
+        <button type="button" className="font-semibold text-info" onClick={onAdvanced}>Tạo KM chi tiết (tặng món, combo, khung giờ…) →</button>
+      </span>
+    </div>
   );
 }
 

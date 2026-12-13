@@ -36,8 +36,8 @@
 | Mức | Token | Dùng cho |
 |-----|-------|----------|
 | OK / Xanh | `--accent` + `--accent-soft` | Két khớp, kho khớp, chặt xong, sẵn sàng lấy, hao hụt < 5% |
-| Cần xem / Vàng | `--warn` + `--warn-soft` | Sắp hết, lệch ≤ 20.000₫, chờ duyệt, đang làm, hao hụt 5–10% |
-| Có vấn đề / Đỏ | `--danger` + `--danger-soft` | Hết món, lệch > 20.000₫, lỗi in, hao hụt > 10%, gian lận |
+| Cần xem / Vàng | `--warn` + `--warn-soft` | Sắp hết, lệch két ≤ mức chấp nhận (mặc định 20.000₫), chờ duyệt, đang làm, hao hụt 5–10% |
+| Có vấn đề / Đỏ | `--danger` + `--danger-soft` | Hết món, lệch két > mức chấp nhận, lỗi in, hao hụt > 10%, gian lận |
 | Thông tin / Xanh dương | `--info` + `--info-soft` | Đơn mới, cần làm, giải thích "Vì sao?" |
 | Trung tính | `--muted` + `--surface-2` | Đã phục vụ, quá giờ, không áp dụng |
 

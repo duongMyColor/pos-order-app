@@ -11,7 +11,7 @@ import { sha256Hex } from '@pos/shared';
 import type { AppEnv, Env } from './env';
 import { schema } from './db/client';
 import { err, now, onError } from './lib/http';
-import { loadDevice, withDb } from './middleware/auth';
+import { loadDevice, loadSessionRow, webManageDevice, withDb } from './middleware/auth';
 import { approvalRoutes } from './routes/approvals';
 import { ingredientRoutes } from './routes/ingredients';
 import { rawRoutes } from './routes/raw';
@@ -21,6 +21,7 @@ import { authRoutes } from './routes/auth';
 import { bookRoutes } from './routes/books';
 import { dashboardRoutes } from './routes/dashboard';
 import { fraudRoutes } from './routes/fraud';
+import { ownerCheckRoutes } from './routes/owner-checks';
 import { customerAdminRoutes } from './routes/customers-admin';
 import { settingsRoutes } from './routes/settings';
 import { bootstrapRoutes } from './routes/bootstrap';
@@ -61,6 +62,7 @@ api.route('/', settingsRoutes);
 api.route('/', customerAdminRoutes);
 api.route('/', bookRoutes);
 api.route('/', fraudRoutes);
+api.route('/', ownerCheckRoutes);
 api.route('/', dashboardRoutes);
 api.route('/', attendanceRoutes);
 api.notFound((c) => c.json({ error: { code: 'NOT_FOUND', message: 'API không tồn tại' } }, 404));
@@ -71,6 +73,17 @@ app.route('/', webhookRoutes);
 // POS & Quản lý gửi thêm session (?session=) để chắc chắn người dùng còn đăng nhập.
 app.get('/ws', async (c) => {
   if (c.req.header('Upgrade') !== 'websocket') throw err.bad('Cần WebSocket');
+  // SEC-04: Quản lý web không có device token → chỉ gửi ?session=, phiên phải thuộc thiết bị "Web Quản lý".
+  if (!c.req.query('token')) {
+    const s = await loadSessionRow(c, c.req.query('session') ?? '');
+    const web = s ? await webManageDevice(c, s.device_id) : null;
+    if (!web) throw err.unauth();
+    const h = new Headers(c.req.raw.headers);
+    h.set('X-Device-Kind', web.kind);
+    h.set('X-Device-Id', web.id);
+    h.set('X-Store-Id', web.store_id);
+    return hubStub(c.env, web.store_id).fetch(new Request('https://hub/ws', { headers: h }));
+  }
   const device = await loadDevice(c, c.req.query('token'));
   if (device.kind === 'pos' || device.kind === 'manage') {
     const session = c.req.query('session');

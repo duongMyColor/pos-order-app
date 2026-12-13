@@ -1,33 +1,29 @@
 # Màn hình POS
 
-> Status: Draft | Priority: P0 | Depends on: features/pos-order.md, features/payment.md
+> Status: Draft | Version: 0.2 | Cập nhật: 13/12/2026 | Priority: P0 | Depends on: features/pos-order.md, features/payment.md
 > Giao diện chi tiết (màu, cỡ chữ, component): [design-system/11-components-pos.md](../design-system/11-components-pos.md)
 
 ## Layout tổng quan (tablet landscape)
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│ Header: Logo │ Tên quán │ [NV: Hoa] │ Ca sáng │ Két: 4.2M │ ⚙ │
+│ [QQ] Tên quán            Máy in · Ca sáng · [Hà · Đổi người] ⚙ │
+├─────────────────────────────────────────────────────────────────┤
+│ (Bán mới)(Đơn hẹn 1)(Bàn đang mở 2)(Hóa đơn đã thu)(Ca của tôi) │
 ├──────────────────────────────────┬──────────────────────────────┤
-│          MENU GRID               │        GIỎ HÀNG              │
-│                                  │                              │
-│  [Tab: Vịt] [Gà] [Heo] [Phụ]   │  #45 — Quầy / Mang về       │
-│                                  │                              │
-│  ┌─────┐ ┌─────┐ ┌─────┐       │  Vịt quay 1/2    165.000    │
-│  │ Vịt │ │ Gà  │ │ Heo │       │   + Đầu vịt       20.000    │
-│  │ 1/2 │ │ 1/2 │ │100g │       │  Cơm trắng x2     16.000    │
-│  │165k │ │130k │ │ 32k │       │  Nước ngọt         15.000    │
-│  └─────┘ └─────┘ └─────┘       │  ─────────────────────────── │
-│  ┌─────┐ ┌─────┐ ┌─────┐       │  Tạm tính         216.000    │
-│  │ Cơm │ │Nước │ │Nước │       │  KM: -10%         -21.600    │
-│  │  8k │ │ 15k │ │ 10k │       │  Thành tiền       194.400    │
-│  └─────┘ └─────┘ └─────┘       │                              │
-│                                  │  [Tích điểm: 0947...] 568đ │
-│  🔍 Tìm món...                  │                              │
-│                                  │  [THU TIỀN]  [XÓA ĐƠN]     │
-├──────────────────────────────────┴──────────────────────────────┤
-│ Footer: [Đơn hẹn (3)] [Bàn (2/8)] [Giao hàng (1)]            │
-└─────────────────────────────────────────────────────────────────┘
+│ 🔍 Tìm món… (rộng hết hàng)      │ Đơn mới · Bán nhanh          │
+│ (Tất cả)(Quay nướng)(Cơm/Bún)…   │ LOẠI ĐƠN                     │
+│                                  │ (Bán nhanh)(Mở bàn)          │
+│ ┌──────────────┐ ┌──────────────┐│ (Đặt trước)(Giao hàng)       │
+│ │Vịt quay [Còn │ │Gà quay [Còn  ││ ☐ Ăn tại chỗ (trả trước,…)   │
+│ │      13,2 kg]│ │      5,6 kg] ││ ──────────────────────────── │
+│ │Chặt/Đóng gói ││ │…             ││  Vịt quay 1/2    165.000     │
+│ │· nhiều đơn vị││ │              ││  ─────────────────────────── │
+│ │65.000–650.000││ │              ││  Tạm tính         216.000    │
+│ └──────────────┘ └──────────────┘│  [🏷 Tích điểm?]             │
+│                                  │  Tổng            194.400₫    │
+│                                  │  [Xóa đơn]  [Thanh toán]     │
+└──────────────────────────────────┴──────────────────────────────┘
 ```
 
 Khi có đơn chặt xong, giữa lưới món và giỏ hàng hiện thêm **sidebar "Chặt xong"**: rộng 220px khi mở, thu gọn còn 48px (chỉ hiện số). Xem CMP-P-16.
@@ -36,19 +32,21 @@ Khi có đơn chặt xong, giữa lưới món và giỏ hàng hiện thêm **si
 
 | Phần tử | Mô tả |
 |---------|-------|
-| Logo + Tên quán | Brand |
-| NV đang đăng nhập | Tên + nút "Đổi người" |
+| Logo + Tên quán | Brand: ô logo 32px chữ "QQ" + tên quán |
+| Trạng thái máy in | Pill vàng khi máy in chưa sẵn sàng |
 | Ca hiện tại | "Ca sáng" / "Ca chiều" |
-| Két hiện tại | Realtime, chỉ NV thấy trong ca |
+| NV đang đăng nhập | Nút "Tên · Đổi người" |
 | Cài đặt ⚙ | Menu: Sổ chi, Ca của tôi, Kho |
+
+**Thanh màn hình** (dưới header, kiểu segmented): Bán mới · Đơn hẹn (n) · Bàn đang mở (n) · Hóa đơn đã thu · Ca của tôi. Số (n) là badge đếm.
 
 ## Menu Grid (bên trái, co giãn theo phần còn lại)
 
-- Tab danh mục ở trên
+- Ô tìm món ở trên cùng (rộng hết hàng), dưới là **chip danh mục** (Tất cả, Quay nướng, Cơm/Bún, Món phụ, Đồ uống); chip đang chọn nền đậm
 - Grid tự chia cột, mỗi ô rộng tối thiểu 150px (130px ở màn 700–900px)
-- Mỗi ô: Tên + Giá mặc định + dòng tồn kho. **Không có ảnh món**
-- Món sắp hết → pill vàng "Còn x kg"
-- Món "Hết" → xám + badge "HẾT"
+- Mỗi ô: Tên + **pill tồn kho góc phải** + dòng phụ (trạm làm món, thêm "· nhiều đơn vị" nếu có nhiều đơn vị) + giá (khoảng giá nếu nhiều đơn vị). **Không có ảnh món**
+- Pill tồn kho: xanh "Còn x kg" khi đủ bán · vàng "Còn x kg" khi sắp hết · đỏ "Hết" khi hết. Món không trừ kho thì không có pill
+- Món "Hết" → mờ, không bấm được
 - Vuốt ngang chuyển danh mục
 - Thanh tìm kiếm: bỏ dấu, tìm mờ
 
@@ -63,20 +61,19 @@ Khi có đơn chặt xong, giữa lưới món và giỏ hàng hiện thêm **si
 
 ## Giỏ hàng (bên phải, rộng cố định 360px)
 
-- Số thứ tự đơn (auto-increment trong ngày)
-- Loại đơn: Quầy / Bàn X / Hẹn / Grab
+- Tiêu đề: "Đơn mới · <loại đơn>" (số thứ tự đơn cấp khi thu tiền)
+- Nhãn "LOẠI ĐƠN" + pill chọn loại: **Bán nhanh / Mở bàn / Đặt trước / Giao hàng**; Bán nhanh có ô tích "Ăn tại chỗ (trả trước, tự đến quầy nhận)"
 - Danh sách món: tên, đơn vị, tùy chọn, giá
 - Vuốt trái xóa món (chưa gửi bếp)
 - Bấm giữ → sửa ghi chú / số lượng
 - Tạm tính → KM → Điểm → Thành tiền
 - Nút tích điểm (nhập SĐT)
-- Nút [THU TIỀN] (nổi bật, to)
-- Nút [XÓA ĐƠN] (nhỏ, xám)
+- Hàng nút cuối: [Xóa đơn] (viền, chữ đỏ) và [Thanh toán] (primary, nổi bật) chia đôi hàng
 
-## Footer
+## Chuyển màn hình
 
-- Tab nhanh: Đơn hẹn (badge đếm), Bàn (đang phục vụ/tổng), Giao hàng
-- Bấm tab → chuyển view
+- Dùng thanh màn hình dưới header (xem Header): Bán mới, Đơn hẹn (badge đếm), Bàn đang mở (badge đếm), Hóa đơn đã thu, Ca của tôi
+- Bấm → chuyển view
 
 ## Responsive
 
@@ -92,3 +89,10 @@ Khi có đơn chặt xong, giữa lưới món và giỏ hàng hiện thêm **si
 - Mặc định: Light
 - Cài đặt có 3 lựa chọn: Sáng / Tối / Theo máy
 - Màu lấy từ CSS variables, dùng qua Tailwind. Xem [design-system/03-colors.md](../design-system/03-colors.md)
+
+## Lịch sử thay đổi
+
+| Version | Ngày | Nội dung |
+|---------|------|----------|
+| 0.1 | 12/12/2026 | Bản đầu |
+| 0.2 | 13/12/2026 | Chủ dự án duyệt làm giống prototype: thanh màn hình dưới header, chip danh mục dưới ô tìm, pill tồn kho trên từng ô món, loại đơn "Bán nhanh / Mở bàn / Đặt trước / Giao hàng", nút "Thanh toán" cạnh "Xóa đơn" |

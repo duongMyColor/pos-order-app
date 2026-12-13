@@ -158,7 +158,13 @@ export function stockDeductStmts(db: DB, storeId: string, need: Map<string, numb
   return [...need].map(([pid, grams]) =>
     db
       .update(s.finishedProducts)
-      .set({ qty: sql`${s.finishedProducts.qty} - ${grams}`, sold: sql`${s.finishedProducts.sold} + ${grams}`, updated_at: t })
+      .set({
+        qty: sql`${s.finishedProducts.qty} - ${grams}`,
+        sold: sql`${s.finishedProducts.sold} + ${grams}`,
+        // Cột "Hết hàng lúc" (Kho › Thành phẩm): ghi lại lần tồn về 0.
+        sold_out_at: sql`CASE WHEN ${s.finishedProducts.qty} - ${grams} <= 0 THEN ${t} ELSE ${s.finishedProducts.sold_out_at} END`,
+        updated_at: t,
+      })
       .where(and(eq(s.finishedProducts.store_id, storeId), eq(s.finishedProducts.id, pid))),
   );
 }

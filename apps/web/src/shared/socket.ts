@@ -21,7 +21,7 @@ export function connectHub(getUrlParams: () => { token: string; session?: string
     const p = getUrlParams();
     if (!p) return '';
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const q = new URLSearchParams({ token: p.token, ...(p.session ? { session: p.session } : {}) });
+    const q = new URLSearchParams({ ...(p.token ? { token: p.token } : {}), ...(p.session ? { session: p.session } : {}) });
     return `${proto}//${location.host}/ws?${q.toString()}`;
   };
   const ws = new ReconnectingWebSocket(url, [], { minReconnectionDelay: 1000, maxReconnectionDelay: 30000, reconnectionDelayGrowFactor: 1.6 });

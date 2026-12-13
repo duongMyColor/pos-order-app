@@ -1,6 +1,7 @@
 /**
- * Thịt sống (features/raw-meat.md, ui/management-panel.md "Thịt sống"):
- * Mua thịt sống (phiếu mua, ảnh phiếu giao bắt buộc) · Ghi chết/hỏng · Đếm tủ lạnh · Đối chiếu farm (Chủ) · Lịch sử.
+ * Thịt sống (features/raw-meat.md, ui/management-panel.md "Kho › Dòng thịt hôm nay › Thịt sống"):
+ * các thẻ xếp dọc như prototype: Đối chiếu với nhập lò (đếm tủ ngay trong bảng) · Phiếu mua hôm nay ·
+ * Đối chiếu với trại, trả tiền (Chủ) · Đối chiếu các ngày.
  * API: EP-34 /raw-meat/* (quyền stock.raw; đối chiếu trại chỉ Chủ).
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -9,16 +10,17 @@ import { useMemo, useState } from 'react';
 import { formatClock, formatVnd, uuidv7 } from '@pos/shared';
 import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Seg, toast } from '../../../design-system/components';
 import { api, errorMessage } from '../../../shared/api';
+import { Panel } from '../sections/Panel';
+import { dm, Foot, Table, Td, Th } from '../sections/stock/table';
 import { useManage } from '../session';
 import { PhotoButton, PhotoField } from './PhotoField';
-import { KpiCard } from './ui';
 
 interface RawType {
   id: string;
   name: string;
   per_con: number;
 }
-interface Overview {
+export interface RawOverview {
   day: string;
   types: RawType[];
   today: Array<{ raw_id: string; name: string; bought: number; used: number; loss: number; opening: number; expected: number; counted: number | null; diff: number | null }>;
@@ -52,6 +54,7 @@ interface HistoryRow {
   bought: number;
   used: number;
   loss: number;
+  opening: number;
   expected: number;
   counted: number | null;
   diff: number | null;
@@ -61,161 +64,193 @@ interface HistoryRow {
 
 const PAY_LABEL: Record<Buy['payment'], string> = { debt: 'Ghi nợ', cash: 'Tiền két', bank: 'Chuyển khoản' };
 const digits = (v: string) => v.replace(/\D/g, '');
-const dm = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}`;
 
-type View = 'today' | 'history' | 'buys' | 'farm';
+/** Tổng quan thịt sống hôm nay (dùng chung với "Dòng thịt hôm nay"). */
+export const useRawOverview = (enabled = true) =>
+  useQuery({ queryKey: ['raw'], queryFn: () => api<RawOverview>('GET', '/raw-meat'), refetchInterval: 60_000, enabled });
+
+/** Modal nhập thịt sống / ghi chết-hỏng, mở từ bất kỳ thẻ nào. */
+export function RawModal({ kind, d, onClose }: { kind: 'buy' | 'loss'; d: RawOverview; onClose: () => void }) {
+  const qc = useQueryClient();
+  const done = () => (onClose(), void qc.invalidateQueries({ queryKey: ['raw'] }));
+  return kind === 'buy' ? <BuyForm types={d.types} suppliers={d.suppliers} onClose={onClose} onDone={done} /> : <LossForm types={d.types} onClose={onClose} onDone={done} />;
+}
 
 export default function RawMeat() {
-  const qc = useQueryClient();
   const owner = useManage((s) => s.session?.staff.base === 'owner');
-  const q = useQuery({ queryKey: ['raw'], queryFn: () => api<Overview>('GET', '/raw-meat'), refetchInterval: 60_000 });
-  const [view, setView] = useState<View>('today');
-  const [modal, setModal] = useState<'buy' | 'loss' | 'count' | null>(null);
-  const refresh = () => void qc.invalidateQueries({ queryKey: ['raw'] });
+  const q = useRawOverview();
+  const [modal, setModal] = useState<'buy' | 'loss' | null>(null);
   if (q.isLoading) return <EmptyState>Đang tải…</EmptyState>;
   if (!q.data) return <EmptyState>{q.error ? errorMessage(q.error) : 'Không tải được thịt sống'}</EmptyState>;
   const d = q.data;
-  const views: Array<{ value: View; label: string }> = [
-    { value: 'today', label: 'Hôm nay' },
-    { value: 'history', label: 'Đối chiếu ngày' },
-    { value: 'buys', label: 'Phiếu mua' },
-    ...(owner ? [{ value: 'farm' as View, label: 'Đối chiếu trại' }] : []),
-  ];
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap gap-2">
-        <Button variant="primary" onClick={() => setModal('buy')}>+ Nhập thịt sống</Button>
-        <Button onClick={() => setModal('loss')}>Ghi chết/hỏng</Button>
-        <Button onClick={() => setModal('count')}>Đếm tủ</Button>
-      </div>
-      <Seg value={view} onChange={setView} options={views} />
-      {view === 'today' ? <Today d={d} /> : null}
-      {view === 'history' ? <History /> : null}
-      {view === 'buys' ? <Buys onChanged={refresh} /> : null}
-      {view === 'farm' && owner ? <Farm suppliers={d.debts.map((x) => x.supplier).concat(d.suppliers).filter((v, i, a) => a.indexOf(v) === i)} onDone={refresh} /> : null}
-      {modal === 'buy' ? <BuyForm types={d.types} suppliers={d.suppliers} onClose={() => setModal(null)} onDone={() => (setModal(null), refresh())} /> : null}
-      {modal === 'loss' ? <LossForm types={d.types} onClose={() => setModal(null)} onDone={() => (setModal(null), refresh())} /> : null}
-      {modal === 'count' ? <CountForm d={d} onClose={() => setModal(null)} onDone={refresh} /> : null}
-    </div>
-  );
-}
-
-function Today({ d }: { d: Overview }) {
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="grid grid-cols-12 gap-3.5">
-        {d.today.map((r) => (
-          <div key={r.raw_id} className="col-span-6 rounded border border-line bg-surface p-3 max-[900px]:col-span-12">
-            <div className="mb-2 flex items-baseline justify-between">
-              <span className="font-semibold">{r.name}</span>
-              {r.diff === null ? <Pill tone="stock">Chưa đếm tủ</Pill> : r.diff < 0 ? <Pill tone="danger">Thiếu {-r.diff} con</Pill> : r.diff > 0 ? <Pill tone="low">Dư {r.diff} con</Pill> : <Pill tone="ready">Khớp</Pill>}
-            </div>
-            <div className="grid grid-cols-5 gap-1 text-center text-sm">
-              {[
-                ['Đầu ngày', r.opening],
-                ['Mua vào', r.bought],
-                ['Vào lò', r.used],
-                ['Chết/hỏng', r.loss],
-                ['Phải còn', r.expected],
-              ].map(([l, v]) => (
-                <div key={l as string} className="rounded bg-surface-2 px-1 py-2">
-                  <div className="text-xs text-muted">{l}</div>
-                  <div className="font-display text-lg font-bold">{v}</div>
-                </div>
-              ))}
-            </div>
-            {r.counted !== null ? <div className="mt-2 text-sm text-muted">Đếm được: <b className="text-fg">{r.counted} con</b></div> : null}
+    <>
+      <Panel
+        title="Thịt sống — đối chiếu với nhập lò"
+        why={[
+          'Đối chiếu vịt, gà sống mua vào với số đã đưa vào lò, để biết con nào “biến mất”.',
+          'Sáng mua 10 con vịt, cả ngày nhập lò 9 con → tủ phải còn 1 con. Tối đếm tủ không còn con nào → mất 1 con.',
+        ]}
+        note="Mua vào − đưa vào lò − chết/hỏng = số con sống phải còn trong tủ. Cuối ngày đếm tủ: thiếu con là có con bị bán ngoài máy hoặc khai nhập lò thiếu."
+        action={
+          <div className="flex flex-wrap gap-2">
+            <Button variant="primary" onClick={() => setModal('buy')}>+ Nhập thịt sống</Button>
+            <Button onClick={() => setModal('loss')}>Ghi chết / hỏng</Button>
           </div>
-        ))}
-      </div>
-      <div className="grid grid-cols-12 gap-3.5">
-        <KpiCard label="Nợ trại (ghi nợ chủ trả)" value={formatVnd(d.debt_total)} tone={d.debt_total > 0 ? 'warn' : undefined} sub={d.debts.map((x) => `${x.supplier}: ${formatVnd(x.amount)} (${x.count} phiếu)`).join(' · ') || 'Không có nợ'} />
-      </div>
-      <InfoBox tone="info">Phải còn = Mua vào − Vào lò − Chết/hỏng (cộng dồn từ số đếm tủ hôm trước). Thiếu con → máy báo chủ, kiểm tra số nhập lò.</InfoBox>
-    </div>
+        }
+      >
+        <Reconcile d={d} />
+      </Panel>
+      <Buys debtTotal={d.debt_total} />
+      {owner ? <Farm /> : null}
+      <History />
+      {modal ? <RawModal kind={modal} d={d} onClose={() => setModal(null)} /> : null}
+    </>
   );
 }
 
-function History() {
-  const q = useQuery({ queryKey: ['raw', 'history'], queryFn: () => api<{ items: HistoryRow[]; alerts: Array<{ day: string; raw_id: string; staff_name: string | null }> }>('GET', '/raw-meat/history') });
-  if (!q.data) return <EmptyState>{q.error ? errorMessage(q.error) : 'Đang tải…'}</EmptyState>;
-  if (!q.data.items.length) return <EmptyState>Chưa có số liệu</EmptyState>;
+/** Bảng đối chiếu hôm nay + cột "Đếm tủ thực tế" gõ thẳng trong bảng (raw-meat.md "Đếm tủ cuối ngày"). */
+function Reconcile({ d }: { d: RawOverview }) {
+  const qc = useQueryClient();
+  const [vals, setVals] = useState<Record<string, string>>({});
+  const m = useMutation({
+    mutationFn: () => {
+      const key = uuidv7();
+      const rows = d.today.filter((r) => (vals[r.raw_id] ?? '') !== '').map((r) => ({ raw_id: r.raw_id, counted: Number(vals[r.raw_id]) }));
+      return api<{ rows: Array<{ raw_id: string; diff: number }>; short: boolean }>('POST', '/raw-meat/counts', { rows }, { idempotencyKey: key });
+    },
+    onSuccess: (r) => {
+      toast(r.short ? 'Thiếu con — máy đã báo chủ, kiểm tra lại số nhập lò' : 'Đã lưu số đếm tủ', r.short ? 'danger' : 'default');
+      setVals({});
+      void qc.invalidateQueries({ queryKey: ['raw'] });
+    },
+    onError: (e) => toast(errorMessage(e), 'danger'),
+  });
+  const filled = d.today.some((r) => (vals[r.raw_id] ?? '') !== '');
+  if (!d.today.length) return <EmptyState>Chưa có loại thịt sống (cần thành phẩm gia cầm có số gram/con).</EmptyState>;
   return (
-    <div className="flex flex-col gap-3">
-      {q.data.alerts.length ? (
-        <InfoBox tone="danger">
-          1 người làm cả 2 đầu (mua + nhập lò): {q.data.alerts.map((a) => `${dm(a.day)} ${a.raw_id} — ${a.staff_name ?? ''}`).join(' · ')}
-        </InfoBox>
-      ) : null}
-      <div className="overflow-x-auto rounded border border-line bg-surface">
-        <table className="w-full min-w-[720px] border-collapse text-left">
+    <>
+      <Table min={760}>
+        <thead>
+          <tr>
+            <Th>Loại</Th>
+            <Th r>Đầu ngày</Th>
+            <Th r>+ Mua vào</Th>
+            <Th r>− Vào lò</Th>
+            <Th r>− Chết/hỏng</Th>
+            <Th r>= Phải còn</Th>
+            <Th r>Đếm tủ thực tế</Th>
+            <Th r>Chênh lệch</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {d.today.map((r) => {
+            const v = vals[r.raw_id] ?? '';
+            const diff = v !== '' ? Number(v) - r.expected : r.diff;
+            return (
+              <tr key={r.raw_id}>
+                <Td className="font-semibold">{r.name}</Td>
+                <Td r>{r.opening}</Td>
+                <Td r>{r.bought ? `+${r.bought}` : '—'}</Td>
+                <Td r>{r.used ? `−${r.used}` : '—'}</Td>
+                <Td r>{r.loss ? `−${r.loss}` : '—'}</Td>
+                <Td r className="font-bold">{r.expected} con</Td>
+                <Td r>
+                  <Input
+                    num
+                    inputMode="numeric"
+                    className="ml-auto !min-h-[36px] !w-[76px] text-base"
+                    aria-label={`Đếm tủ thực tế ${r.name}`}
+                    placeholder={r.counted !== null ? String(r.counted) : 'con'}
+                    value={v}
+                    onChange={(e) => setVals({ ...vals, [r.raw_id]: digits(e.target.value) })}
+                  />
+                </Td>
+                <Td r className={clsx('font-semibold', diff !== null && diff < 0 && 'text-danger', diff === 0 && 'text-accent', diff !== null && diff > 0 && 'text-warn')}>
+                  {diff === null ? <span className="font-normal text-muted">Chưa đếm</span> : diff < 0 ? `Thiếu ${-diff} con` : diff > 0 ? `Dư ${diff} con` : 'Khớp'}
+                </Td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </Table>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Foot>Cột “Vào lò” tự cộng mỗi lần bấm Nhập lò (theo số con). Không ai sửa tay được.</Foot>
+        <Button variant="primary" disabled={!filled || m.isPending} onClick={() => m.mutate()}>
+          Lưu số đếm tủ
+        </Button>
+      </div>
+    </>
+  );
+}
+
+function Buys({ debtTotal }: { debtTotal: number }) {
+  const qc = useQueryClient();
+  const [range, setRange] = useState<'today' | 'week'>('today');
+  const q = useQuery({ queryKey: ['raw', 'buys'], queryFn: () => api<{ items: Buy[] }>('GET', '/raw-meat/purchases') });
+  const [voiding, setVoiding] = useState<Buy | null>(null);
+  const today = useRawOverview().data?.day;
+  const items = (q.data?.items ?? []).filter((b) => range === 'week' || b.day === today);
+  return (
+    <Panel
+      title={range === 'today' ? 'Phiếu mua thịt sống hôm nay' : 'Phiếu mua thịt sống 7 ngày'}
+      action={<Seg className="flex-none" value={range} onChange={setRange} options={[{ value: 'today', label: 'Hôm nay' }, { value: 'week', label: '7 ngày' }]} />}
+    >
+      {!q.data ? (
+        <EmptyState>{q.error ? errorMessage(q.error) : 'Đang tải…'}</EmptyState>
+      ) : !items.length ? (
+        <EmptyState>{range === 'today' ? 'Hôm nay chưa có phiếu mua' : 'Chưa có phiếu mua 7 ngày qua'}</EmptyState>
+      ) : (
+        <Table min={820}>
           <thead>
-            <tr className="text-label uppercase text-muted">
-              {['Ngày', 'Loại', 'Mua', 'Vào lò', 'Chết', 'Phải còn', 'Đếm được', 'Chênh lệch', 'Người đếm'].map((h) => (
-                <th key={h} className="border-b border-line px-3 py-2 font-semibold">{h}</th>
-              ))}
+            <tr>
+              <Th>Giờ</Th>
+              <Th>Loại</Th>
+              <Th r>Số con</Th>
+              <Th>Nơi mua</Th>
+              <Th r>Tiền</Th>
+              <Th>Trả bằng</Th>
+              <Th>Người ghi</Th>
+              <Th>Phiếu giao</Th>
+              <Th />
             </tr>
           </thead>
           <tbody>
-            {q.data.items.map((r) => (
-              <tr key={`${r.day}-${r.raw_id}`} className={clsx('border-b border-line', r.diff !== null && r.diff < 0 && 'bg-danger-soft')}>
-                <td className="px-3 py-2">{dm(r.day)}</td>
-                <td className="px-3 py-2">
-                  {r.name}
-                  {r.same_hands ? <Pill tone="danger" className="ml-1">1 người 2 đầu</Pill> : null}
-                </td>
-                <td className="px-3 py-2 text-right">{r.bought}</td>
-                <td className="px-3 py-2 text-right">{r.used}</td>
-                <td className="px-3 py-2 text-right">{r.loss}</td>
-                <td className="px-3 py-2 text-right font-semibold">{r.expected}</td>
-                <td className="px-3 py-2 text-right">{r.counted ?? '—'}</td>
-                <td className={clsx('px-3 py-2 text-right font-semibold', r.diff !== null && r.diff < 0 && 'text-danger', r.diff === 0 && 'text-accent')}>
-                  {r.diff === null ? '—' : r.diff > 0 ? `+${r.diff}` : r.diff}
-                </td>
-                <td className="px-3 py-2">{r.counted_by ?? ''}</td>
+            {items.map((b) => (
+              <tr key={b.id} className={clsx(b.void && 'text-muted')}>
+                <Td className="whitespace-nowrap">{range === 'week' ? `${dm(b.day)} ` : ''}{formatClock(Date.parse(b.created_at))}</Td>
+                <Td className={clsx(b.void && 'line-through')}>{b.raw_name}</Td>
+                <Td r className={clsx('font-bold', b.void && 'line-through')}>{b.con}</Td>
+                <Td>{b.supplier}</Td>
+                <Td r className={clsx('whitespace-nowrap', b.void && 'line-through')}>{formatVnd(b.amount)}</Td>
+                <Td className="text-muted">
+                  {b.void ? (
+                    <Pill tone="stock">Đã hủy{b.voided_name ? ` · ${b.voided_name}` : ''}</Pill>
+                  ) : b.payment === 'debt' && !b.paid ? (
+                    <span className="font-semibold text-danger">Ghi nợ · còn nợ</span>
+                  ) : (
+                    `${PAY_LABEL[b.payment]}${b.payment === 'debt' ? ' · đã trả' : ''}`
+                  )}
+                  {b.farm_checked ? <Pill tone="new" className="ml-1">Đã đối chiếu</Pill> : null}
+                  {b.flag ? <Pill tone="danger" className="ml-1">Lệch HĐ trại</Pill> : null}
+                  {b.void && b.void_reason ? <div className="text-xs">Lý do hủy: {b.void_reason}</div> : null}
+                </Td>
+                <Td>{b.staff_name}</Td>
+                <Td><PhotoButton photoKey={b.photo} title="Ảnh phiếu giao" /></Td>
+                <Td r>
+                  {!b.void && !b.farm_checked && !(b.payment === 'debt' && b.paid) ? (
+                    <Button size="sm" variant="danger" onClick={() => setVoiding(b)}>Hủy phiếu</Button>
+                  ) : null}
+                </Td>
               </tr>
             ))}
           </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-function Buys({ onChanged }: { onChanged: () => void }) {
-  const qc = useQueryClient();
-  const q = useQuery({ queryKey: ['raw', 'buys'], queryFn: () => api<{ items: Buy[] }>('GET', '/raw-meat/purchases') });
-  const [voiding, setVoiding] = useState<Buy | null>(null);
-  if (!q.data) return <EmptyState>{q.error ? errorMessage(q.error) : 'Đang tải…'}</EmptyState>;
-  if (!q.data.items.length) return <EmptyState>Chưa có phiếu mua 7 ngày qua</EmptyState>;
-  return (
-    <>
-      <div className="flex flex-col divide-y divide-line rounded border border-line bg-surface">
-        {q.data.items.map((b) => (
-          <div key={b.id} className={clsx('flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2', b.void && 'text-muted')}>
-            <span className="w-20 text-muted">{dm(b.day)} {formatClock(Date.parse(b.created_at))}</span>
-            <span className={clsx('min-w-[180px] flex-1', b.void && 'line-through')}>
-              <b>{b.raw_name}</b> {b.con} con · {b.supplier}
-              <span className="text-muted"> · {b.staff_name}</span>
-            </span>
-            <span className={clsx('font-semibold', b.void && 'line-through')}>{formatVnd(b.amount)}</span>
-            {b.void ? (
-              <Pill tone="stock">Đã hủy{b.voided_name ? ` · ${b.voided_name}` : ''}</Pill>
-            ) : b.payment === 'debt' && !b.paid ? (
-              <Pill tone="danger">Còn nợ</Pill>
-            ) : (
-              <Pill tone="ready">{PAY_LABEL[b.payment]}{b.payment === 'debt' ? ' · đã trả' : ''}</Pill>
-            )}
-            {b.farm_checked ? <Pill tone="new">Đã đối chiếu</Pill> : null}
-            {b.flag ? <Pill tone="danger">Lệch HĐ trại</Pill> : null}
-            <PhotoButton photoKey={b.photo} title="Ảnh phiếu giao" />
-            {!b.void && !b.farm_checked && !(b.payment === 'debt' && b.paid) ? (
-              <Button size="sm" variant="danger" onClick={() => setVoiding(b)}>Hủy</Button>
-            ) : null}
-            {b.void && b.void_reason ? <span className="w-full text-sm">Lý do hủy: {b.void_reason}</span> : null}
-          </div>
-        ))}
-      </div>
+        </Table>
+      )}
+      <Foot>
+        Quản lý ghi phiếu mua và chụp phiếu giao của trại. NV quay bấm Nhập lò. Hai người khác nhau thì tối đếm tủ mới có ý nghĩa.
+        {debtTotal > 0 ? <> · Đang nợ trại: <b className="text-danger">{formatVnd(debtTotal)}</b></> : null}
+      </Foot>
       {voiding ? (
         <VoidModal
           title={`Hủy phiếu ${voiding.raw_name} ${voiding.con} con`}
@@ -225,11 +260,70 @@ function Buys({ onChanged }: { onChanged: () => void }) {
           onDone={() => {
             setVoiding(null);
             void qc.invalidateQueries({ queryKey: ['raw'] });
-            onChanged();
           }}
         />
       ) : null}
-    </>
+    </Panel>
+  );
+}
+
+/** Bảng đối chiếu các ngày (raw-meat.md). */
+function History() {
+  const q = useQuery({ queryKey: ['raw', 'history'], queryFn: () => api<{ items: HistoryRow[]; alerts: Array<{ day: string; raw_id: string; staff_name: string | null }> }>('GET', '/raw-meat/history') });
+  return (
+    <Panel title="Đối chiếu các ngày">
+      {!q.data ? (
+        <EmptyState>{q.error ? errorMessage(q.error) : 'Đang tải…'}</EmptyState>
+      ) : !q.data.items.length ? (
+        <EmptyState>Chưa có số liệu</EmptyState>
+      ) : (
+        <>
+          {q.data.alerts.length ? (
+            <InfoBox tone="danger">
+              1 người làm cả 2 đầu (mua + nhập lò): {q.data.alerts.map((a) => `${dm(a.day)} ${q.data.items.find((r) => r.raw_id === a.raw_id)?.name ?? a.raw_id} — ${a.staff_name ?? ''}`).join(' · ')}
+            </InfoBox>
+          ) : null}
+          <Table min={860}>
+            <thead>
+              <tr>
+                <Th>Ngày</Th>
+                <Th>Loại</Th>
+                <Th r>Đầu ngày</Th>
+                <Th r>Mua</Th>
+                <Th r>Vào lò</Th>
+                <Th r>Chết/hỏng</Th>
+                <Th r>Phải còn</Th>
+                <Th r>Đếm được</Th>
+                <Th r>Chênh lệch</Th>
+                <Th>Người đếm</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {q.data.items.map((r) => (
+                <tr key={`${r.day}-${r.raw_id}`}>
+                  <Td>{dm(r.day)}</Td>
+                  <Td>
+                    {r.name}
+                    {r.same_hands ? <Pill tone="danger" className="ml-1">1 người 2 đầu</Pill> : null}
+                  </Td>
+                  <Td r>{r.opening}</Td>
+                  <Td r>{r.bought}</Td>
+                  <Td r>{r.used}</Td>
+                  <Td r>{r.loss || '—'}</Td>
+                  <Td r>{r.expected}</Td>
+                  <Td r>{r.counted ?? '—'}</Td>
+                  <Td r className={clsx('font-bold', r.diff !== null && r.diff < 0 && 'text-danger', r.diff === 0 && 'text-accent', r.diff !== null && r.diff > 0 && 'text-warn')}>
+                    {r.diff === null ? <span className="font-normal text-muted">Chưa đếm</span> : r.diff < 0 ? `Thiếu ${-r.diff} con` : r.diff > 0 ? `Dư ${r.diff} con` : 'Khớp'}
+                  </Td>
+                  <Td>{r.counted_by ?? ''}</Td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+          <Foot>Chênh lệch âm = thiếu con: mua vào mà không đưa vào lò, cũng không còn trong tủ.</Foot>
+        </>
+      )}
+    </Panel>
   );
 }
 
@@ -264,7 +358,7 @@ export function VoidModal({ title, note, onClose, submit, onDone }: { title: str
   );
 }
 
-function BuyForm({ types, suppliers, onClose, onDone }: { types: RawType[]; suppliers: string[]; onClose: () => void; onDone: () => void }) {
+export function BuyForm({ types, suppliers, onClose, onDone }: { types: RawType[]; suppliers: string[]; onClose: () => void; onDone: () => void }) {
   const [rawId, setRawId] = useState(types[0]?.id ?? '');
   const [con, setCon] = useState('');
   const [amount, setAmount] = useState('');
@@ -326,7 +420,7 @@ function BuyForm({ types, suppliers, onClose, onDone }: { types: RawType[]; supp
   );
 }
 
-function LossForm({ types, onClose, onDone }: { types: RawType[]; onClose: () => void; onDone: () => void }) {
+export function LossForm({ types, onClose, onDone }: { types: RawType[]; onClose: () => void; onDone: () => void }) {
   const [rawId, setRawId] = useState(types[0]?.id ?? '');
   const [con, setCon] = useState('');
   const [reason, setReason] = useState('');
@@ -371,84 +465,47 @@ function LossForm({ types, onClose, onDone }: { types: RawType[]; onClose: () =>
   );
 }
 
-function CountForm({ d, onClose, onDone }: { d: Overview; onClose: () => void; onDone: () => void }) {
-  const [vals, setVals] = useState<Record<string, string>>({});
-  const [result, setResult] = useState<Array<{ raw_id: string; name: string; expected: number; counted: number; diff: number }> | null>(null);
-  const m = useMutation({
-    mutationFn: () => {
-      const key = uuidv7();
-      const rows = d.today.filter((r) => vals[r.raw_id] !== undefined && vals[r.raw_id] !== '').map((r) => ({ raw_id: r.raw_id, counted: Number(vals[r.raw_id]) }));
-      return api<{ rows: Array<{ raw_id: string; name: string; expected: number; counted: number; diff: number }>; short: boolean }>('POST', '/raw-meat/counts', { rows }, { idempotencyKey: key });
-    },
-    onSuccess: (r) => {
-      setResult(r.rows);
-      toast(r.short ? 'Thiếu con — máy đã báo chủ' : 'Đã lưu số đếm tủ', r.short ? 'danger' : 'default');
-      onDone();
-    },
-    onError: (e) => toast(errorMessage(e), 'danger'),
-  });
-  const filled = d.today.some((r) => (vals[r.raw_id] ?? '') !== '');
+
+/** Đối chiếu với trại & Trả tiền (Chủ) — raw-meat.md. Mỗi trại có phiếu chưa đối chiếu là 1 khối. */
+function Farm() {
+  const q = useQuery({ queryKey: ['raw', 'farm'], queryFn: () => api<{ items: Buy[] }>('GET', '/raw-meat/purchases?unchecked=1') });
+  const groups = useMemo(() => {
+    const m = new Map<string, Buy[]>();
+    for (const b of (q.data?.items ?? []).slice().sort((a, b) => a.created_at.localeCompare(b.created_at))) m.set(b.supplier, [...(m.get(b.supplier) ?? []), b]);
+    return [...m.entries()];
+  }, [q.data]);
   return (
-    <Modal
-      title="Đếm tủ cuối ngày"
-      onClose={onClose}
-      footer={
-        result ? (
-          <Button size="lg" block onClick={onClose}>Đóng</Button>
-        ) : (
-          <Button variant="primary" size="lg" block disabled={!filled || m.isPending} onClick={() => m.mutate()}>
-            Lưu số đếm tủ
-          </Button>
-        )
-      }
+    <Panel
+      title="Đối chiếu với trại, trả tiền"
+      why={[
+        'Khi trả tiền cho trại, so tổng số con và số tiền quản lý đã ghi với hóa đơn của trại. Chủ không cần có mặt lúc nhận hàng mà vẫn biết số mua vào có đúng không.',
+        'Tuần này quản lý ghi Trại vịt Hưng 22 con. Hóa đơn trại tính 23 con → có 1 con nhận về mà không ghi vào máy. Xem ảnh phiếu giao, hỏi quản lý trước khi trả.',
+      ]}
+      note="Quản lý ghi phiếu mua (ghi nợ). Khi trả tiền, so tổng số con, tổng tiền máy ghi với hóa đơn của trại. Khớp thì trả. Lệch là có con được khai thiếu hoặc khai thừa."
     >
-      {result ? (
-        <div className="flex flex-col gap-2">
-          {result.map((r) => (
-            <div key={r.raw_id} className="flex items-center justify-between rounded bg-surface-2 px-3 py-2">
-              <span>
-                <b>{r.name}</b> · phải còn {r.expected}, đếm {r.counted}
-              </span>
-              {r.diff < 0 ? <Pill tone="danger">Thiếu {-r.diff} con</Pill> : r.diff > 0 ? <Pill tone="low">Dư {r.diff}</Pill> : <Pill tone="ready">Khớp</Pill>}
-            </div>
-          ))}
-          {result.some((r) => r.diff < 0) ? <InfoBox tone="danger">Thiếu con: máy đã báo chủ — kiểm tra lại số nhập lò.</InfoBox> : null}
-        </div>
+      {!q.data ? (
+        <EmptyState>{q.error ? errorMessage(q.error) : 'Đang tải…'}</EmptyState>
+      ) : !groups.length ? (
+        <EmptyState>Không còn phiếu chưa đối chiếu</EmptyState>
       ) : (
-        <div className="flex flex-col gap-3">
-          <div className="text-sm text-muted">Đếm số con sống còn trong tủ lạnh, gõ vào cột "Đếm tủ thực tế".</div>
-          {d.today.map((r) => (
-            <div key={r.raw_id} className="grid grid-cols-[1fr_110px_120px] items-center gap-2">
-              <span className="font-semibold">{r.name}</span>
-              <span className="text-right text-sm text-muted">Phải còn {r.expected}</span>
-              <Input num inputMode="numeric" aria-label={`Đếm tủ thực tế ${r.name}`} value={vals[r.raw_id] ?? ''} onChange={(e) => setVals({ ...vals, [r.raw_id]: digits(e.target.value) })} />
-            </div>
-          ))}
-        </div>
+        groups.map(([supplier, items]) => <FarmBlock key={supplier} supplier={supplier} items={items} />)
       )}
-    </Modal>
+    </Panel>
   );
 }
 
-/** Đối chiếu với trại & Trả tiền (Chủ) — raw-meat.md. */
-function Farm({ suppliers, onDone }: { suppliers: string[]; onDone: () => void }) {
+function FarmBlock({ supplier, items }: { supplier: string; items: Buy[] }) {
   const qc = useQueryClient();
-  const [supplier, setSupplier] = useState(suppliers[0] ?? '');
-  const q = useQuery({
-    queryKey: ['raw', 'farm', supplier],
-    enabled: !!supplier,
-    queryFn: () => api<{ items: Buy[] }>('GET', `/raw-meat/purchases?unchecked=1&supplier=${encodeURIComponent(supplier)}`),
-  });
   const [unselected, setUnselected] = useState<Set<string>>(new Set());
   const [invCon, setInvCon] = useState('');
   const [invAmount, setInvAmount] = useState('');
   const [method, setMethod] = useState<'bank' | 'cash'>('bank');
   const [res, setRes] = useState<{ matched: boolean; message: string; diff_con?: number; diff_amount?: number } | null>(null);
-  const items = useMemo(() => (q.data?.items ?? []).slice().sort((a, b) => a.created_at.localeCompare(b.created_at)), [q.data]);
   const picked = items.filter((b) => !unselected.has(b.id));
   const sumCon = picked.reduce((n, b) => n + b.con, 0);
   const sumAmount = picked.reduce((n, b) => n + b.amount, 0);
-  const debt = picked.filter((b) => b.payment === 'debt' && !b.paid).reduce((n, b) => n + b.amount, 0);
+  const byType = Object.entries(picked.reduce<Record<string, number>>((a, b) => ((a[b.raw_name] = (a[b.raw_name] ?? 0) + b.con), a), {}));
+  const days = [...new Set(items.map((b) => dm(b.day)))];
   const m = useMutation({
     mutationFn: () => {
       const key = uuidv7();
@@ -468,93 +525,85 @@ function Farm({ suppliers, onDone }: { suppliers: string[]; onDone: () => void }
         setUnselected(new Set());
       }
       void qc.invalidateQueries({ queryKey: ['raw'] });
-      onDone();
     },
     onError: (e) => toast(errorMessage(e), 'danger'),
   });
-  if (!suppliers.length) return <EmptyState>Chưa có nhà cung cấp</EmptyState>;
   return (
-    <div className="flex flex-col gap-3">
-      <Field label="Nhà cung cấp">
-        <select className="min-h-[42px] rounded-btn border border-line bg-surface px-3" value={supplier} onChange={(e) => (setSupplier(e.target.value), setRes(null), setUnselected(new Set()))}>
-          {suppliers.map((x) => (
-            <option key={x} value={x}>{x}</option>
+    <div className="flex flex-col gap-2 rounded border border-line p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <b>{supplier}</b>
+        <span className="text-xs text-muted">{items.length} phiếu · {days.join(', ')}</span>
+      </div>
+      <Table min={640}>
+        <thead>
+          <tr>
+            <Th className="w-8" />
+            <Th>Ngày</Th>
+            <Th>Loại</Th>
+            <Th r>Số con</Th>
+            <Th r>Tiền</Th>
+            <Th>Người ghi</Th>
+            <Th>Phiếu giao</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((b) => (
+            <tr key={b.id} className={clsx(b.flag && 'bg-danger-soft', unselected.has(b.id) && 'text-muted')}>
+              <Td>
+                <input
+                  type="checkbox"
+                  aria-label="Tính phiếu này"
+                  className="h-4 w-4 accent-[var(--accent)]"
+                  checked={!unselected.has(b.id)}
+                  onChange={(e) => {
+                    const n = new Set(unselected);
+                    if (e.target.checked) n.delete(b.id);
+                    else n.add(b.id);
+                    setUnselected(n);
+                    setRes(null);
+                  }}
+                />
+              </Td>
+              <Td className="whitespace-nowrap">{dm(b.day)} {formatClock(Date.parse(b.created_at))}</Td>
+              <Td>{b.raw_name}</Td>
+              <Td r>{b.con}</Td>
+              <Td r className="whitespace-nowrap">{formatVnd(b.amount)}</Td>
+              <Td>
+                {b.staff_name}
+                {b.payment !== 'debt' ? <span className="text-xs text-muted"> · {PAY_LABEL[b.payment]}</span> : null}
+              </Td>
+              <Td><PhotoButton photoKey={b.photo} title="Ảnh phiếu giao" /></Td>
+            </tr>
           ))}
-        </select>
-      </Field>
-      {!q.data ? <EmptyState>Đang tải…</EmptyState> : !items.length ? <EmptyState>Không còn phiếu chưa đối chiếu</EmptyState> : (
-        <div className="overflow-x-auto rounded border border-line bg-surface">
-          <table className="w-full min-w-[600px] border-collapse text-left">
-            <thead>
-              <tr className="text-label uppercase text-muted">
-                {['', 'Ngày', 'Loại', 'Số con', 'Tiền', 'Trả bằng', 'Người ghi', 'Ảnh phiếu giao'].map((h, i) => (
-                  <th key={i} className="border-b border-line px-3 py-2 font-semibold">{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((b) => (
-                <tr key={b.id} className={clsx('border-b border-line', b.flag && 'bg-danger-soft')}>
-                  <td className="px-3 py-2">
-                    <input
-                      type="checkbox"
-                      aria-label="Chọn phiếu"
-                      className="h-5 w-5"
-                      checked={!unselected.has(b.id)}
-                      onChange={(e) => {
-                        const n = new Set(unselected);
-                        if (e.target.checked) n.delete(b.id);
-                        else n.add(b.id);
-                        setUnselected(n);
-                      }}
-                    />
-                  </td>
-                  <td className="px-3 py-2">{dm(b.day)}</td>
-                  <td className="px-3 py-2">{b.raw_name}</td>
-                  <td className="px-3 py-2 text-right">{b.con}</td>
-                  <td className="px-3 py-2 text-right">{formatVnd(b.amount)}</td>
-                  <td className="px-3 py-2">{PAY_LABEL[b.payment]}</td>
-                  <td className="px-3 py-2">{b.staff_name}</td>
-                  <td className="px-3 py-2"><PhotoButton photoKey={b.photo} title="Ảnh phiếu giao" /></td>
-                </tr>
-              ))}
-              <tr className="font-semibold">
-                <td className="px-3 py-2" colSpan={3}>Tổng {picked.length} phiếu</td>
-                <td className="px-3 py-2 text-right">{sumCon}</td>
-                <td className="px-3 py-2 text-right">{formatVnd(sumAmount)}</td>
-                <td className="px-3 py-2" colSpan={3}>Còn nợ: <span className="text-danger">{formatVnd(debt)}</span></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      )}
-      {items.length ? (
-        <div className="flex flex-col gap-3 rounded border border-line bg-surface p-3">
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Số con trên hóa đơn trại">
-              <Input num inputMode="numeric" value={invCon} onChange={(e) => (setInvCon(digits(e.target.value)), setRes(null))} />
-            </Field>
-            <Field label="Số tiền trên hóa đơn trại" hint={Number(invAmount) > 0 ? formatVnd(Number(invAmount)) : undefined}>
-              <Input num inputMode="numeric" value={invAmount} onChange={(e) => (setInvAmount(digits(e.target.value)), setRes(null))} />
-            </Field>
-          </div>
-          <Field label="Trả bằng">
-            <Seg value={method} onChange={setMethod} options={[{ value: 'bank', label: 'Chuyển khoản' }, { value: 'cash', label: 'Tiền két' }]} />
-          </Field>
-          {res && !res.matched ? (
-            <InfoBox tone="danger">
-              Lệch với hóa đơn trại{res.diff_con ? ` · số con ${res.diff_con > 0 ? '+' : ''}${res.diff_con}` : ''}
-              {res.diff_amount ? ` · tiền ${res.diff_amount > 0 ? '+' : ''}${formatVnd(res.diff_amount)}` : ''} — chưa cho trả. Xem ảnh phiếu giao, hỏi quản lý.
-            </InfoBox>
-          ) : null}
-          {res?.matched ? <InfoBox tone="info">{res.message}</InfoBox> : null}
-          <Button variant="primary" size="lg" disabled={!picked.length || invCon === '' || invAmount === '' || m.isPending} onClick={() => m.mutate()}>
-            Đối chiếu & trả
+          <tr className="font-bold">
+            <Td colSpan={3}>Máy ghi</Td>
+            <Td r className="whitespace-nowrap">{sumCon} con</Td>
+            <Td r className="whitespace-nowrap">{formatVnd(sumAmount)}</Td>
+            <Td colSpan={2} className="text-xs font-normal text-muted">{byType.map(([n, c]) => `${n} ${c}`).join(' · ')}</Td>
+          </tr>
+        </tbody>
+      </Table>
+      <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2 max-[640px]:grid-cols-1">
+        <Field label="Hóa đơn trại: số con">
+          <Input inputMode="numeric" placeholder={String(sumCon)} value={invCon} onChange={(e) => (setInvCon(digits(e.target.value)), setRes(null))} />
+        </Field>
+        <Field label="Hóa đơn trại: số tiền" hint={Number(invAmount) > 0 ? formatVnd(Number(invAmount)) : undefined}>
+          <Input inputMode="numeric" placeholder={String(sumAmount)} value={invAmount} onChange={(e) => (setInvAmount(digits(e.target.value)), setRes(null))} />
+        </Field>
+        <div className="flex flex-wrap items-center gap-2">
+          <Seg className="flex-none" value={method} onChange={setMethod} options={[{ value: 'bank', label: 'Chuyển khoản' }, { value: 'cash', label: 'Tiền két' }]} />
+          <Button variant="primary" disabled={!picked.length || invCon === '' || invAmount === '' || m.isPending} onClick={() => m.mutate()}>
+            Đối chiếu &amp; trả
           </Button>
         </div>
-      ) : res?.matched ? (
-        <InfoBox tone="info">{res.message}</InfoBox>
+      </div>
+      {res && !res.matched ? (
+        <InfoBox tone="danger">
+          Lệch với hóa đơn trại{res.diff_con ? ` · số con ${res.diff_con > 0 ? '+' : ''}${res.diff_con}` : ''}
+          {res.diff_amount ? ` · tiền ${res.diff_amount > 0 ? '+' : ''}${formatVnd(res.diff_amount)}` : ''} — chưa cho trả. Xem ảnh phiếu giao, hỏi quản lý.
+        </InfoBox>
       ) : null}
+      {res?.matched ? <InfoBox tone="info">{res.message}</InfoBox> : null}
     </div>
   );
 }

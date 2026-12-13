@@ -2,10 +2,10 @@
  * Gian lận (features/fraud-detection.md, ui/management-panel.md "Gian lận") — chỉ Chủ (report.fraud).
  * Dashboard 24 tình huống, cảnh báo tự động, việc chủ cần làm, trend 7 ngày, mua thử bí mật. API EP-55.
  */
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { useState } from 'react';
-import { businessDate, formatDateTime, formatMoney, formatPermille, formatVnd, formatWeight } from '@pos/shared';
+import { businessDate, formatClock, formatDateTime, formatMoney, formatPermille, formatVnd, formatWeight } from '@pos/shared';
 import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Seg, toast } from '../../../design-system/components';
 import { api, errorMessage } from '../../../shared/api';
 
@@ -279,7 +279,7 @@ interface MysteryResp {
   nearby: Array<{ code: string; total: number; status: string; at: string; staff: string | null }>;
 }
 
-function Mystery({ onClose }: { onClose: () => void }) {
+export function Mystery({ onClose }: { onClose: () => void }) {
   const [date, setDate] = useState(businessDate(Date.now()));
   const [time, setTime] = useState('');
   const [amount, setAmount] = useState('');
@@ -312,5 +312,134 @@ function Mystery({ onClose }: { onClose: () => void }) {
         ) : null}
       </div>
     </Modal>
+  );
+}
+
+interface OwnerChecksResp {
+  app_orders: Array<{ id: string; code: string; source: string | null; app_code: string | null; total: number; created_at: string; business_date: string }>;
+  mystery: Array<{ id: string; day: string; time: string; amount: number; note: string | null; order_code: string | null; cashier: string | null }>;
+  mystery_total: number;
+  mystery_found: number;
+}
+
+/**
+ * "📋 Đối chiếu của chủ" (management-panel.md › Tiền & Két mục 4; prototype ownerTasksHTML) — khung gạch đứt:
+ * - So N đơn Grab/Shopee với app: từng đơn [✓ Có trên app] [✕ Không có] + [Đã so hết, tất cả đều có]. "Không có" → thẻ Khẩn cấp ở Tổng quan.
+ * - Mua thử bí mật: giờ · số tiền · mua gì, ai mua → [Tìm đơn khớp] (±10 phút). Kết quả lưu server, hiện 5 lần gần nhất.
+ */
+export function OwnerChecks() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['owner-checks'], queryFn: () => api<OwnerChecksResp>('GET', '/owner-checks'), refetchInterval: 60_000 });
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ['owner-checks'] });
+    void qc.invalidateQueries({ queryKey: ['fraud'] });
+  };
+  const one = useMutation({
+    mutationFn: ({ id, result }: { id: string; result: 'ok' | 'missing' }) => api('POST', `/owner-checks/app-orders/${id}`, { result }),
+    onSuccess: (_r, v) => {
+      if (v.result === 'missing') toast('Đã chuyển lên mục Khẩn cấp ở Tổng quan');
+      refresh();
+    },
+    onError: (e) => toast(errorMessage(e), 'danger'),
+  });
+  const all = useMutation({
+    mutationFn: (ids: string[]) => api('POST', '/owner-checks/app-orders-all-ok', { ids }),
+    onSuccess: refresh,
+    onError: (e) => toast(errorMessage(e), 'danger'),
+  });
+  const today = businessDate(Date.now());
+  const orders = q.data?.app_orders ?? [];
+  const box = 'flex flex-col gap-1.5 rounded-[10px] border border-dashed border-info p-3';
+  const it = 'flex flex-wrap items-center justify-between gap-2 border-t border-line pt-1.5 text-[13px]';
+  return (
+    <div className="flex flex-col gap-2.5">
+      {orders.length ? (
+        <div className={box}>
+          <b>So {orders.length} đơn Grab/Shopee với app</b>
+          <span className="text-[12.5px] text-muted">Mở app Grab Merchant / Shopee Partner, tìm từng đơn theo giờ và số tiền.</span>
+          <div className="flex flex-col gap-1">
+            {orders.map((o) => (
+              <div key={o.id} className={it}>
+                <span>
+                  #{o.code} · {o.source ?? 'App'}
+                  {o.app_code ? ` (${o.app_code})` : ''} · {formatVnd(o.total)} · lúc {o.business_date === today ? '' : 'hôm qua '}
+                  {formatClock(Date.parse(o.created_at))}
+                </span>
+                <span className="flex gap-1.5">
+                  <Button size="sm" disabled={one.isPending} onClick={() => one.mutate({ id: o.id, result: 'ok' })}>
+                    ✓ Có trên app
+                  </Button>
+                  <Button size="sm" variant="danger" disabled={one.isPending} onClick={() => one.mutate({ id: o.id, result: 'missing' })}>
+                    ✕ Không có
+                  </Button>
+                </span>
+              </div>
+            ))}
+          </div>
+          <Button size="sm" block disabled={all.isPending} onClick={() => all.mutate(orders.map((o) => o.id))}>
+            Đã so hết, tất cả đều có
+          </Button>
+        </div>
+      ) : null}
+      <MysteryInline data={q.data} onDone={refresh} />
+    </div>
+  );
+}
+
+/** Mua thử bí mật — khung gạch đứt trong "📋 Đối chiếu của chủ". Lưu server (EP-55d) kèm "Mua gì, ai mua". */
+function MysteryInline({ data, onDone }: { data: OwnerChecksResp | undefined; onDone: () => void }) {
+  const [time, setTime] = useState(() => {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  });
+  const [amount, setAmount] = useState('');
+  const [note, setNote] = useState('');
+  const amt = Number(amount.replace(/\D/g, '')) || 0;
+  const m = useMutation({
+    mutationFn: () => api<{ status: 'ok' | 'not_found'; order_code: string | null }>('POST', '/owner-checks/mystery', { time, amount: amt, note: note.trim() || undefined }),
+    onSuccess: (r) => {
+      toast(r.status === 'ok' ? `Tìm thấy đơn #${r.order_code}, không sao` : 'Không có đơn khớp: đã chuyển lên mục Khẩn cấp', r.status === 'ok' ? undefined : 'danger');
+      setAmount('');
+      setNote('');
+      onDone();
+    },
+    onError: (e) => toast(errorMessage(e), 'danger'),
+  });
+  const log = data?.mystery ?? [];
+  return (
+    <div className="flex flex-col gap-1.5 rounded-[10px] border border-dashed border-info p-3">
+      <b>Mua thử bí mật</b>
+      <span className="text-[12.5px] text-muted">
+        Nhờ người quen mua, ghi lại giờ và số tiền rồi gõ vào đây. Máy tìm đơn khớp trong ±10 phút. Nên làm 1–2 lần mỗi tháng.
+        {data?.mystery_total ? ` Đã mua thử ${data.mystery_total} lần, ${data.mystery_found} lần có đơn.` : ''}
+      </span>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="min-w-[140px] flex-1">
+          <Field label="Giờ mua"><Input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></Field>
+        </div>
+        <div className="min-w-[140px] flex-1">
+          <Field label="Số tiền đã trả"><Input inputMode="numeric" placeholder="VD 330000" value={amount ? amt.toLocaleString('vi-VN') : ''} onChange={(e) => setAmount(e.target.value)} /></Field>
+        </div>
+        <div className="min-w-[140px] flex-1">
+          <Field label="Mua gì, ai mua"><Input placeholder="VD nửa con vịt, chị Hoa" value={note} maxLength={100} onChange={(e) => setNote(e.target.value)} /></Field>
+        </div>
+        <Button variant="primary" disabled={!time || !amt || m.isPending} onClick={() => m.mutate()}>
+          Tìm đơn khớp
+        </Button>
+      </div>
+      {log.length ? (
+        <div className="flex flex-col gap-1">
+          {log.map((x) => (
+            <div key={x.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-1.5 text-[13px]">
+              <span>
+                {x.time} · {formatVnd(x.amount)}
+                {x.note ? ` · ${x.note}` : ''}
+              </span>
+              {x.order_code ? <Pill tone="ready">Có đơn #{x.order_code}</Pill> : <Pill tone="danger">Không có đơn</Pill>}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }

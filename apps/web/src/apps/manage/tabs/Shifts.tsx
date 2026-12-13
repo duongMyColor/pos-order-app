@@ -1,8 +1,8 @@
 /**
- * Ca / Két (ui/management-panel.md "Ca / Két", shift-cashier.md "Biên bản các ca", expense.md).
+ * Ca / Két (ui/management-panel.md › Tiền & Két mục 5–6, shift-cashier.md "Biên bản các ca", expense.md).
  * Mở ca: chỉ QL/Chủ (EP-40, cash.close). Chốt ca làm trên POS (tab "Ca của tôi").
- * Biên bản ca: NV đếm vs QL đếm, Nộp chủ / Chủ nhận ("Đã nhận" chỉ Chủ).
- * Phiếu chi trong ngày (trạng thái, xóa — cash.expDelete) + Chi chuyển khoản (QL/Chủ, có người nhận).
+ * Biên bản ca: Máy tính phải có · Đếm được (kèm NV đếm nếu khác) · Lệch · Nộp chủ / Chủ nhận ("Đã nhận" chỉ Chủ) · Lý do.
+ * Sổ chi hôm nay: form ghi chi (cash.expense; chuyển khoản chỉ QL/Chủ, có người nhận) + bảng (xóa — cash.expDelete) + chi theo người ghi.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
@@ -13,6 +13,8 @@ import { api, errorMessage } from '../../../shared/api';
 import { useHubEvent } from '../hub';
 import { EXPENSE_CAT_LABEL, EXPENSE_CATS } from '../labels';
 import { AuthPhoto, PhotoInput } from '../photoInline';
+import { Panel } from '../sections/Panel';
+import { withApproval } from '../../pos/Approve';
 import { can, isManager, useManage } from '../session';
 
 interface ShiftRow {
@@ -61,22 +63,188 @@ interface ExpenseRow {
   voided_at: string | null;
   void_reason: string | null;
   created_at: string;
+  /** Máy gắn nhãn đỏ (EP-43): sát hạn mức / có thể chia nhỏ. */
+  flags?: Array<'near_limit' | 'split'>;
 }
+
+const FLAG_LABEL = { near_limit: 'Sát hạn mức', split: 'Có thể chia nhỏ' } as const;
 
 const useStaffNames = () =>
   useQuery({ queryKey: ['staff-login'], queryFn: () => api<{ items: Array<{ id: string; name: string; role_id: string; locked: boolean }> }>('GET', '/auth/staff') });
 
-export default function Shifts() {
+const WHY_CHOTCA: [string, string] = [
+  'Cuối ca, so số tiền máy tính phải có trong két với số tiền đếm được thực tế.',
+  'Đầu ca 1.000.000 + thu tiền mặt 2.320.000 + cọc 200.000 − chi từ két 100.000 = phải có 3.420.000₫. Đếm được 3.400.000₫ → thiếu 20.000₫, ghi lý do. Lệch quá mức cho phép thì máy báo chủ.',
+];
+const WHY_BIENBAN: [string, string] = [
+  'Lịch sử từng ca: ai đứng quầy, két lệch bao nhiêu, lý do gì. Chủ chỉ cần xem bảng này.',
+  'Linh thiếu 15.000–20.000₫ ba ca liền: mỗi lần ít, dưới mức cho phép, nhưng lặp lại → đếm két bất chợt giữa ca của Linh.',
+];
+const WHY_SOCHI: [string, string] = [
+  'Mỗi lần lấy tiền két mua đồ phải ghi ở đây, để số “két phải có” trừ đúng.',
+  'Lấy 80.000₫ mua 2 cây đá → ghi “2 cây đá, đại lý Ba · 80.000₫”, kẹp hóa đơn. Không ghi thì cuối ca két thiếu 80.000₫.',
+];
+
+/** Mức lệch két chấp nhận (Cài đặt › Hạn mức, stores.cash_diff_limit; mặc định LIMITS.CASH_DIFF_ALERT). */
+export function useCashLimit(): number {
+  const q = useQuery({ queryKey: ['catalog'], queryFn: () => api<{ store: { cash_diff_limit?: number } }>('GET', '/bootstrap'), staleTime: 60_000 });
+  return q.data?.store?.cash_diff_limit ?? LIMITS.CASH_DIFF_ALERT;
+}
+
+const th = 'border-b border-line px-1.5 py-2 font-semibold';
+const td = 'border-b border-line px-1.5 py-2';
+
+function useCurrentShift() {
   const qc = useQueryClient();
-  const isOwner = useManage((s) => s.session?.staff.base === 'owner');
-  const cur = useQuery({ queryKey: ['shift-current'], queryFn: () => api<{ shift: ShiftRow | null; cash: CashSummary | null }>('GET', '/shifts/current'), refetchInterval: 30_000 });
-  const list = useQuery({ queryKey: ['shifts'], queryFn: () => api<{ items: ShiftRow[] }>('GET', '/shifts') });
-  const staff = useStaffNames();
-  const names = Object.fromEntries((staff.data?.items ?? []).map((x) => [x.id, x.name]));
   useHubEvent(['approval.resolved', 'approval.requested', 'order.paid', 'order.updated'], () => {
     void qc.invalidateQueries({ queryKey: ['shift-current'] });
     void qc.invalidateQueries({ queryKey: ['expenses'] });
   });
+  return useQuery({ queryKey: ['shift-current'], queryFn: () => api<{ shift: ShiftRow | null; cash: CashSummary | null }>('GET', '/shifts/current'), refetchInterval: 30_000 });
+}
+
+/**
+ * Thẻ ca hiện tại cho người điều hành ca: ca đang mở (két phải có) hoặc form Mở ca.
+ * Chủ không cần thẻ này khi ca đang mở (prototype: Chủ chỉ xem Biên bản các ca, có dòng "két lúc này phải có").
+ */
+export function ShiftControl() {
+  const isOwner = useManage((s) => s.session?.staff.base === 'owner');
+  const cur = useCurrentShift();
+  const staff = useStaffNames();
+  const names = Object.fromEntries((staff.data?.items ?? []).map((x) => [x.id, x.name]));
+  if (!cur.isSuccess) return null;
+  const shift = cur.data.shift;
+  if (!shift) {
+    if (can('cash.close') !== 'yes') return <InfoBox tone="warn">Chưa có ca nào đang mở.</InfoBox>;
+    return (
+      <Panel title="Mở ca" why={WHY_CHOTCA}>
+        <OpenShift />
+      </Panel>
+    );
+  }
+  if (isOwner) return null;
+  return <CloseShift shift={shift} cash={cur.data.cash} cashierName={names[shift.cashier_id]} />;
+}
+
+const money = (v: string) => (v ? Number(v.replace(/\D/g, '')) : 0);
+
+/**
+ * "Chốt ca · đối soát két" ngay trong Tiền & Két cho QL (theo prototype): két phải có, tiền đếm thực tế, ghi chú,
+ * để lại trong két (tiền đầu ca sau), nộp chủ → [Xác nhận chốt ca] (EP-41, như tab "Ca của tôi" trên POS).
+ */
+function CloseShift({ shift, cash, cashierName }: { shift: ShiftRow; cash: CashSummary | null; cashierName?: string }) {
+  const qc = useQueryClient();
+  const [counted, setCounted] = useState('');
+  const [note, setNote] = useState('');
+  const [keep, setKeep] = useState('');
+  const canClose = can('cash.close') === 'yes';
+  const countedV = money(counted);
+  const diff = cash && counted ? countedV - cash.expected : null;
+  const L = useCashLimit();
+  const blockers = cash
+    ? [
+        cash.open_tables > 0 ? { t: `Còn ${cash.open_tables} bàn chưa thanh toán`, s: 'Phải thu tiền hết các bàn mới chốt ca được' } : null,
+        cash.pending_expenses > 0 ? { t: `Còn ${cash.pending_expenses} phiếu chi chờ duyệt`, s: 'Duyệt hoặc từ chối phiếu chi trước khi chốt ca' } : null,
+      ].filter((x): x is { t: string; s: string } => !!x)
+    : [];
+  const close = useMutation({
+    mutationFn: () =>
+      withApproval(`Chốt ca ${shift.name}`, (token) =>
+        api('POST', `/shifts/${shift.id}/close`, { counted_cash: countedV, keep_cash: money(keep), note: note.trim() || undefined }, { idempotencyKey: uuidv7(), approverToken: token }),
+      ),
+    onSuccess: (r) => {
+      if (r === null) return;
+      toast('Đã chốt ca');
+      void qc.invalidateQueries({ queryKey: ['shift-current'] });
+      void qc.invalidateQueries({ queryKey: ['shifts'] });
+    },
+    onError: (e) => toast(errorMessage(e), 'danger'),
+  });
+  const row = 'flex justify-between gap-3 py-0.5';
+  return (
+    <Panel title={`Chốt ca · đối soát két · ${shift.name}${cashierName ? ` (${cashierName})` : ''}`} why={WHY_CHOTCA}>
+      <span className="text-[12.5px] text-muted">
+        {shift.staff_counted_cash != null ? (
+          <>NV order đã gửi số đếm két: <b className="text-fg">{formatVnd(shift.staff_counted_cash)}</b>. Đếm lại rồi gõ số.</>
+        ) : (
+          'NV order chưa gửi số đếm két. Có thể đếm cùng nhau rồi gõ số.'
+        )}
+      </span>
+      {blockers.map((b) => (
+        <div key={b.t} className="flex items-center gap-3 rounded border border-warn bg-warn-soft px-3.5 py-2.5">
+          <span className="min-w-[62px] text-[11px] font-bold uppercase tracking-wide text-warn">Cần xem</span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <b>{b.t}</b>
+            <span className="text-[12.5px] text-muted">{b.s}</span>
+          </div>
+        </div>
+      ))}
+      {cash ? (
+        <div className="flex flex-col">
+          <div className={row}><span>Tiền đầu ca</span><span>{formatVnd(cash.opening)}</span></div>
+          <div className={row}><span>+ Thu tiền mặt trong ca</span><span>{formatVnd(cash.cash_in)}</span></div>
+          <div className={row}><span>+ Tiền cọc nhận (tiền mặt)</span><span>{formatVnd(cash.deposits)}</span></div>
+          <div className={row}><span>− Chi từ két trong ca</span><span>−{formatVnd(cash.expenses)}</span></div>
+          {cash.refunds ? <div className={row}><span>− Hoàn tiền mặt</span><span>−{formatVnd(cash.refunds)}</span></div> : null}
+          <div className="mt-1 flex justify-between gap-3 border-t-2 border-fg pt-2 font-display text-lg font-bold">
+            <span>Két phải có</span>
+            <span>{formatVnd(cash.expected)}</span>
+          </div>
+        </div>
+      ) : null}
+      {canClose ? (
+        <>
+          <div className="grid grid-cols-2 gap-2 max-[520px]:grid-cols-1">
+            <Field label="Tiền đếm thực tế">
+              <Input inputMode="numeric" placeholder={cash ? `VD: ${cash.expected}` : ''} value={counted ? formatMoney(countedV) : ''} onChange={(e) => setCounted(e.target.value)} />
+            </Field>
+            <Field label={diff ? 'Lý do lệch (bắt buộc)' : 'Ghi chú'}>
+              <Input placeholder="Lý do lệch" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />
+            </Field>
+          </div>
+          {diff == null ? (
+            <span className="text-[12.5px] text-muted">Nhập số tiền đếm được để đối soát với máy</span>
+          ) : (
+            <span className={clsx('text-sm font-semibold', diff === 0 ? 'text-accent' : Math.abs(diff) <= L ? 'text-warn' : 'text-danger')}>
+              {diff === 0 ? 'Khớp' : diff > 0 ? `Thừa ${formatVnd(diff)}` : `Thiếu ${formatVnd(-diff)}`}
+              {Math.abs(diff) > L ? ` — lệch quá ${formatVnd(L)}, máy sẽ báo chủ` : ''}
+            </span>
+          )}
+          <div className="grid grid-cols-2 items-end gap-2 max-[520px]:grid-cols-1">
+            <Field label="Để lại trong két làm tiền đầu ca sau">
+              <Input inputMode="numeric" value={keep ? formatMoney(money(keep)) : ''} onChange={(e) => setKeep(e.target.value)} />
+            </Field>
+            <div className="flex flex-col gap-0.5 pb-1">
+              <span className="text-label font-semibold uppercase text-muted">Nộp chủ</span>
+              {counted && keep ? (
+                <b>{formatVnd(countedV - money(keep))}</b>
+              ) : (
+                <span className="text-[12.5px] text-muted">= tiền đếm được − tiền để lại. Chủ bấm <b>Đã nhận</b> ở Biên bản các ca.</span>
+              )}
+            </div>
+          </div>
+          <Button variant="primary" block disabled={close.isPending || !counted || !keep || blockers.length > 0 || (!!diff && !note.trim())} onClick={() => close.mutate()}>
+            Xác nhận chốt ca
+          </Button>
+        </>
+      ) : (
+        <span className="text-xs text-muted">Chốt ca: dùng tab "Ca của tôi" trên máy POS.</span>
+      )}
+    </Panel>
+  );
+}
+
+type Sev = 'danger' | 'warn' | 'ok';
+const SEV_LABEL: Record<Sev, string> = { danger: 'Gấp', warn: 'Cần xem', ok: 'Ổn' };
+
+/** Biên bản các ca (shift-cashier.md "Biên bản các ca"; prototype ownerShiftHTML). */
+export function ShiftLog() {
+  const qc = useQueryClient();
+  const isOwner = useManage((s) => s.session?.staff.base === 'owner');
+  const cur = useCurrentShift();
+  const list = useQuery({ queryKey: ['shifts'], queryFn: () => api<{ items: ShiftRow[] }>('GET', '/shifts') });
+  const staff = useStaffNames();
+  const names = Object.fromEntries((staff.data?.items ?? []).map((x) => [x.id, x.name]));
   const received = useMutation({
     mutationFn: (id: string) => api('POST', `/shifts/${id}/received`),
     onSuccess: () => {
@@ -85,91 +253,103 @@ export default function Shifts() {
     },
     onError: (e) => toast(errorMessage(e), 'danger'),
   });
-  const cash = cur.data?.cash;
-  const blockers = cash ? [cash.open_tables > 0 ? `còn ${cash.open_tables} bàn chưa thanh toán` : null, cash.pending_expenses > 0 ? `còn ${cash.pending_expenses} phiếu chi chờ duyệt` : null].filter(Boolean) : [];
+  const L = useCashLimit();
+  const items = list.data?.items ?? [];
+  const closed = items.filter((x) => x.closed_at && x.diff != null);
+  // Mức lệch (shift-cashier.md "Mức lệch"): > L → báo chủ; 1 người thiếu nhiều ca liền → dấu hiệu.
+  const bad = closed.filter((x) => Math.abs(x.diff!) > L).length;
+  const shortBy: Record<string, number> = {};
+  for (const x of closed) if (x.diff! < 0 && Math.abs(x.diff!) <= L) shortBy[x.cashier_id] = (shortBy[x.cashier_id] ?? 0) + 1;
+  const repeat = Object.entries(shortBy).filter(([, n]) => n >= 2);
+  const unrecv = items.filter((x) => x.closed_at && !x.received && (x.hand_over ?? 0) > 0);
+  const alerts: Array<{ sev: Sev; title: string; sub?: string }> = [
+    ...(bad ? [{ sev: 'danger' as Sev, title: `${bad} ca lệch quá ${formatVnd(L)}`, sub: 'Hỏi quản lý lý do, xem Sổ chi và nhật ký hủy của ca đó' }] : []),
+    ...repeat.map(([id, n]) => ({ sev: 'warn' as Sev, title: `${names[id] ?? 'NV'} thiếu ${n} ca gần đây`, sub: 'Mỗi lần ít, dưới mức cho phép, nhưng lặp lại: theo dõi thêm, đếm két bất chợt' })),
+    ...(unrecv.length
+      ? [{ sev: 'warn' as Sev, title: `${unrecv.length} lần nộp tiền chưa xác nhận: ${formatVnd(unrecv.reduce((a, x) => a + (x.hand_over ?? 0), 0))}`, sub: 'Đếm tiền quản lý đưa, đúng thì Chủ bấm Đã nhận ở cột Nộp chủ' }]
+      : []),
+  ];
+  if (!alerts.length) alerts.push({ sev: 'ok', title: 'Không có ca nào đáng lo' });
+  const open = cur.data?.shift ? cur.data.cash : null;
   return (
-    <div className="flex flex-col gap-4">
-      {cur.data?.shift ? (
-        <div className="flex flex-col gap-2 rounded border border-line bg-surface p-4">
-          <div className="font-display text-lg font-bold">{cur.data.shift.name} đang mở</div>
-          <div className="text-muted">
-            Từ {formatDateTime(Date.parse(cur.data.shift.opened_at))}
-            {names[cur.data.shift.cashier_id] ? ` · NV order: ${names[cur.data.shift.cashier_id]}` : ''}
-          </div>
-          {cash ? (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-              <div>Đầu ca<br /><b>{formatVnd(cash.opening)}</b></div>
-              <div>+ Thu mặt<br /><b>{formatVnd(cash.cash_in)}</b></div>
-              <div>+ Cọc mặt<br /><b>{formatVnd(cash.deposits)}</b></div>
-              <div>− Chi từ két<br /><b>{formatVnd(cash.expenses)}</b></div>
-              <div>− Hoàn mặt<br /><b>{formatVnd(cash.refunds)}</b></div>
-              <div>= Két phải có<br /><b className="text-accent">{formatVnd(cash.expected)}</b></div>
+    <Panel
+      title="Biên bản các ca"
+      why={WHY_BIENBAN}
+      note={isOwner ? 'Chủ chỉ cần xem bảng này. Việc đếm két và bấm chốt ca là của quản lý và NV order tại quán.' : undefined}
+    >
+      {isOwner ? (
+      <div className="flex flex-col gap-2">
+        {alerts.map((a, i) => (
+          <div
+            key={i}
+            className={clsx(
+              'flex items-center gap-3 rounded border px-3.5 py-2.5',
+              a.sev === 'danger' ? 'border-danger bg-danger-soft' : a.sev === 'warn' ? 'border-warn bg-warn-soft' : 'border-line bg-surface',
+            )}
+          >
+            <span className={clsx('min-w-[62px] text-[11px] font-bold uppercase tracking-wide', a.sev === 'danger' ? 'text-danger' : a.sev === 'warn' ? 'text-warn' : 'text-accent')}>{SEV_LABEL[a.sev]}</span>
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <b>{a.title}</b>
+              {a.sub ? <span className="text-[12.5px] text-muted">{a.sub}</span> : null}
             </div>
-          ) : null}
-          {cur.data.shift.staff_counted_cash != null ? <div className="text-sm">NV đã gửi số đếm: <b>{formatVnd(cur.data.shift.staff_counted_cash)}</b></div> : null}
-          {blockers.length ? <InfoBox tone="warn">Chưa chốt ca được: {blockers.join(', ')}.</InfoBox> : null}
-          <div className="text-sm text-muted">Chốt ca: dùng tab "Ca của tôi" trên máy POS.</div>
-        </div>
-      ) : cur.isSuccess ? (
-        can('cash.close') === 'yes' ? (
-          <OpenShift />
-        ) : (
-          <InfoBox tone="warn">Chưa có ca nào đang mở.</InfoBox>
-        )
+          </div>
+        ))}
+      </div>
       ) : null}
-
-      <Expenses />
-
-      <div className="text-label font-semibold uppercase text-muted">Biên bản các ca</div>
-      {!list.data?.items.length ? <EmptyState>Chưa có ca</EmptyState> : null}
-      {list.data?.items.length ? (
-        <div className="overflow-x-auto rounded border border-line bg-surface">
-          <table className="w-full min-w-[860px] border-collapse text-left">
+      {list.isLoading ? <EmptyState>Đang tải…</EmptyState> : null}
+      {list.data ? (
+        <div className="overflow-x-auto">
+          <table className={clsx('w-full border-collapse text-left', isOwner ? 'min-w-[760px]' : 'min-w-[520px]')}>
             <thead>
               <tr className="text-label uppercase text-muted">
-                {['Ca', 'NV order', 'Phải có', 'NV đếm', 'QL đếm', 'Lệch', 'Nộp chủ', 'Chủ nhận', 'Lý do'].map((h) => (
-                  <th key={h} className="border-b border-line px-3 py-2 font-semibold">{h}</th>
-                ))}
+                <th className={th}>Ca</th>
+                <th className={th}>NV order</th>
+                <th className={clsx(th, 'text-right')}>{isOwner ? 'Máy tính phải có' : 'Phải có'}</th>
+                <th className={clsx(th, 'text-right')}>Đếm được</th>
+                <th className={clsx(th, 'text-right')}>Lệch</th>
+                <th className={clsx(th, 'text-right')}>Nộp chủ</th>
+                {isOwner ? <th className={th}>Lý do ghi lại</th> : null}
               </tr>
             </thead>
             <tbody>
-              {list.data.items.map((s) => {
+              {!items.length ? (
+                <tr>
+                  <td colSpan={7} className={clsx(td, 'text-muted')}>Chưa có ca nào.</td>
+                </tr>
+              ) : null}
+              {items.map((x) => {
                 // So sánh NV đếm vs QL đếm → phát hiện gian lận (shift-cashier.md "Cột NV đếm").
-                const nvDiff = s.staff_counted_cash != null && s.counted_cash != null ? s.staff_counted_cash - s.counted_cash : null;
+                const nvDiff = x.staff_counted_cash != null && x.counted_cash != null ? x.staff_counted_cash - x.counted_cash : null;
                 return (
-                  <tr key={s.id} className="border-b border-line last:border-b-0">
-                    <td className="px-3 py-2">
-                      <b>{s.name}</b>
-                      <div className="text-xs text-muted">{formatDateTime(Date.parse(s.opened_at))}</div>
+                  <tr key={x.id}>
+                    <td className={td}>
+                      {x.name}
+                      <div className="text-xs text-muted">{formatDateTime(Date.parse(x.opened_at))}</div>
                     </td>
-                    <td className="px-3 py-2">{names[s.cashier_id] ?? '—'}</td>
-                    <td className="px-3 py-2 text-right">{s.expected_cash != null ? formatVnd(s.expected_cash) : '—'}</td>
-                    <td className={clsx('px-3 py-2 text-right', nvDiff ? 'font-semibold text-warn' : '')}>
-                      {s.staff_counted_cash != null ? formatVnd(s.staff_counted_cash) : '—'}
-                      {nvDiff ? <div className="text-xs">≠ QL {nvDiff > 0 ? '+' : ''}{formatVnd(nvDiff)}</div> : null}
+                    <td className={clsx(td, 'font-semibold')}>{names[x.cashier_id] ?? '—'}</td>
+                    <td className={clsx(td, 'text-right')}>{x.expected_cash != null ? formatVnd(x.expected_cash) : '—'}</td>
+                    <td className={clsx(td, 'text-right')}>
+                      {x.counted_cash != null ? formatVnd(x.counted_cash) : '—'}
+                      {x.staff_counted_cash != null && (x.counted_cash == null || nvDiff) ? (
+                        <div className={clsx('text-xs', nvDiff ? 'font-semibold text-warn' : 'text-muted')}>NV đếm {formatVnd(x.staff_counted_cash)}</div>
+                      ) : null}
                     </td>
-                    <td className="px-3 py-2 text-right">{s.counted_cash != null ? formatVnd(s.counted_cash) : '—'}</td>
-                    <td className={clsx('px-3 py-2 text-right font-semibold', s.diff == null ? '' : s.diff === 0 ? 'text-accent' : Math.abs(s.diff) <= LIMITS.CASH_DIFF_ALERT ? 'text-warn' : 'text-danger')}>
-                      {s.diff == null ? (s.closed_at ? '—' : 'Đang mở') : s.diff === 0 ? 'Khớp' : formatVnd(s.diff)}
+                    <td className={clsx(td, 'text-right font-bold', x.diff == null ? 'text-muted' : x.diff === 0 ? 'text-accent' : Math.abs(x.diff) <= L ? 'text-warn' : 'text-danger')}>
+                      {x.diff == null ? (x.closed_at ? '—' : 'Đang mở') : x.diff === 0 ? 'Khớp' : `${x.diff > 0 ? '+' : '−'}${formatVnd(Math.abs(x.diff))}`}
                     </td>
-                    <td className="px-3 py-2 text-right">{s.hand_over != null ? formatVnd(s.hand_over) : '—'}</td>
-                    <td className="px-3 py-2">
-                      {!s.closed_at ? (
-                        '—'
-                      ) : s.received ? (
-                        <span>
-                          <Pill tone="ready">Đã nhận</Pill>
-                          {s.received_at ? <div className="text-xs text-muted">{formatDateTime(Date.parse(s.received_at))}</div> : null}
-                        </span>
+                    <td className={clsx(td, 'text-right')}>
+                      {x.hand_over != null ? <div>{formatVnd(x.hand_over)}</div> : '—'}
+                      {!x.closed_at ? null : x.received ? (
+                        <Pill tone="ready">Đã nhận{x.received_at ? ` ${formatClock(Date.parse(x.received_at))}` : ''}</Pill>
                       ) : isOwner ? (
-                        <Button size="sm" variant="primary" disabled={received.isPending} onClick={() => received.mutate(s.id)}>
+                        <Button size="sm" variant="primary" className="mt-1" disabled={received.isPending} onClick={() => received.mutate(x.id)}>
                           Đã nhận
                         </Button>
                       ) : (
                         <Pill tone="low">Chưa xác nhận</Pill>
                       )}
                     </td>
-                    <td className="px-3 py-2 text-sm text-muted">{s.note ?? ''}</td>
+                    {isOwner ? <td className={clsx(td, 'min-w-[160px] text-muted')}>{x.note ?? ''}</td> : null}
                   </tr>
                 );
               })}
@@ -177,113 +357,258 @@ export default function Shifts() {
           </table>
         </div>
       ) : null}
-    </div>
+      {!isOwner ? <span className="text-[12.5px] text-muted">Lệch quá {formatVnd(L)} sẽ báo chủ cửa hàng.</span> : null}
+      {isOwner ? (
+      <div className="flex flex-wrap gap-3.5 border-t border-line pt-2 text-sm">
+        <span className="text-accent">Khớp: ổn</span>
+        <span className="text-warn">Lệch ít (đến {formatVnd(L)}): xem lý do, để ý nếu lặp lại ở cùng một người</span>
+        <span className="text-danger">Lệch nhiều: hỏi ngay</span>
+      </div>
+      ) : null}
+      {open && isOwner ? (
+        <span className="text-sm text-muted">
+          Ca đang mở: két lúc này phải có <b className="text-fg">{formatVnd(open.expected)}</b>. Muốn kiểm tra bất chợt thì nhờ quản lý đếm két ngay và so với số này.
+        </span>
+      ) : null}
+    </Panel>
   );
 }
 
-// ---------------------------------------------------------------- Phiếu chi (expense.md "Danh sách phiếu chi")
+// ---------------------------------------------------------------- Sổ chi hôm nay (expense.md)
 
-const STATUS: Record<ExpenseRow['status'], { label: string; tone: 'ready' | 'low' | 'new' | 'danger' }> = {
-  done: { label: 'Đã chi', tone: 'ready' },
+const STATUS_PILL: Partial<Record<ExpenseRow['status'], { label: string; tone: 'low' | 'danger' | 'new' }>> = {
   pending: { label: 'Chờ duyệt', tone: 'low' },
-  approved: { label: 'Đã duyệt', tone: 'new' },
   rejected: { label: 'Từ chối', tone: 'danger' },
 };
 
-function Expenses() {
+export function ExpenseBook() {
   const qc = useQueryClient();
-  const [day, setDay] = useState(() => businessDate(Date.now()));
+  const isOwner = useManage((s) => s.session?.staff.base === 'owner');
+  const perLimit = useManage((s) => s.session?.permissions['cash.expLimit']);
+  const day = businessDate(Date.now());
   const q = useQuery({ queryKey: ['expenses', day], queryFn: () => api<{ items: ExpenseRow[] }>('GET', `/expenses?date=${day}`) });
   const [del, setDel] = useState<ExpenseRow | null>(null);
   const [photo, setPhoto] = useState<string | null>(null);
-  const [bankForm, setBankForm] = useState(false);
   const canDelete = can('cash.expDelete') === 'yes';
-  const canBank = isManager() && can('cash.expense') !== 'no';
+  const canAdd = can('cash.expense') !== 'no';
   const items = q.data?.items ?? [];
   const live = items.filter((x) => !x.voided_at && (x.status === 'done' || x.status === 'approved'));
+  const total = live.reduce((s, x) => s + x.amount, 0);
   const cashTotal = live.filter((x) => x.source === 'cash').reduce((s, x) => s + x.amount, 0);
-  const bankTotal = live.filter((x) => x.source === 'bank').reduce((s, x) => s + x.amount, 0);
+  // Chi theo người ghi hôm nay (prototype expByHTML): tiền lấy từ két, số khoản, chuyển khoản.
+  const by = new Map<string, { cash: number; bank: number; n: number; flag: number }>();
+  for (const x of live) {
+    const v = by.get(x.staff_name) ?? { cash: 0, bank: 0, n: 0, flag: 0 };
+    v.n++;
+    if (x.flags?.length) v.flag++;
+    if (x.source === 'cash') v.cash += x.amount;
+    else v.bank += x.amount;
+    by.set(x.staff_name, v);
+  }
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ['expenses'] });
+    void qc.invalidateQueries({ queryKey: ['shift-current'] });
+    void qc.invalidateQueries({ queryKey: ['approvals'] });
+  };
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <div className="text-label font-semibold uppercase text-muted">Phiếu chi</div>
-        <div className="flex items-end gap-2">
-          <Input type="date" value={day} onChange={(e) => e.target.value && setDay(e.target.value)} className="w-[160px]" />
-          {canBank ? (
-            <Button size="sm" variant="primary" onClick={() => setBankForm(true)}>
-              Chi chuyển khoản
-            </Button>
-          ) : null}
-        </div>
-      </div>
-      <div className="text-sm text-muted">
-        Chi mặt: <b className="text-fg">{formatVnd(cashTotal)}</b> · Chi CK: <b className="text-fg">{formatVnd(bankTotal)}</b>
-      </div>
-      {q.isLoading ? <EmptyState>Đang tải…</EmptyState> : null}
-      {q.data && !items.length ? <EmptyState>Chưa có phiếu chi</EmptyState> : null}
-      {items.length ? (
-        <div className="flex flex-col divide-y divide-line rounded border border-line bg-surface">
-          {items.map((x) => {
-            const voided = !!x.voided_at;
-            return (
-              <div key={x.id} className={clsx('flex flex-col gap-1 px-3 py-2', voided && 'text-muted')}>
-                <div className="flex items-start gap-3">
-                  <span className="w-12 shrink-0 text-muted">{formatClock(Date.parse(x.created_at))}</span>
-                  <span className={clsx('flex-1', voided && 'line-through')}>
-                    <b>{EXPENSE_CAT_LABEL[x.category] ?? x.category}</b> · {x.description}
-                    <span className="text-muted"> · {x.staff_name}</span>
-                  </span>
-                  <span className={clsx('shrink-0 font-semibold', voided && 'line-through')}>{formatVnd(x.amount)}</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pl-[60px] text-xs">
-                  <span className="text-muted">{x.source === 'bank' ? `CK${x.recipient ? ` → ${x.recipient}` : ''}` : 'Két'}</span>
-                  {voided ? <Pill tone="served">Đã xóa{x.void_reason ? `: ${x.void_reason}` : ''}</Pill> : <Pill tone={STATUS[x.status].tone}>{STATUS[x.status].label}</Pill>}
-                  {x.status === 'rejected' && !voided && x.void_reason ? <span className="text-muted">{x.void_reason}</span> : null}
-                  {x.ref_type ? <span className="text-muted">Máy tự ghi</span> : null}
-                  {x.photo ? (
-                    <Button size="sm" variant="ghost" onClick={() => setPhoto(x.photo)}>
-                      Xem ảnh
-                    </Button>
-                  ) : (
-                    <span className="text-muted">Không ảnh</span>
-                  )}
-                  {canDelete && !voided && !x.ref_type ? (
-                    <Button size="sm" variant="ghost" className="text-danger" onClick={() => setDel(x)}>
-                      Xóa
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+    <Panel
+      title="Sổ chi hôm nay"
+      why={WHY_SOCHI}
+      action={
+        <span className="text-[12.5px] text-muted">
+          Tổng chi <b className="text-fg">{formatVnd(total)}</b> · Chi từ két {formatVnd(cashTotal)}
+        </span>
+      }
+    >
+      {canAdd ? <ExpenseForm onDone={refresh} /> : null}
+      {canAdd && !isOwner && typeof perLimit === 'number' ? (
+        <span className="text-[12.5px] text-muted">Bạn được ghi tối đa {formatVnd(perLimit)} mỗi lần. Khoản lớn hơn được gửi chủ cửa hàng duyệt.</span>
       ) : null}
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[720px] border-collapse text-left">
+          <thead>
+            <tr className="text-label uppercase text-muted">
+              <th className={th}>Giờ</th>
+              <th className={th}>Loại</th>
+              <th className={th}>Nội dung</th>
+              <th className={clsx(th, 'text-right')}>Số tiền</th>
+              <th className={th}>Trả bằng</th>
+              <th className={th}>Người ghi</th>
+              {canDelete ? <th className={th} /> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {q.isLoading ? (
+              <tr><td colSpan={7} className={clsx(td, 'text-muted')}>Đang tải…</td></tr>
+            ) : !items.length ? (
+              <tr><td colSpan={7} className={clsx(td, 'text-muted')}>Chưa có khoản chi nào.</td></tr>
+            ) : null}
+            {items.map((x) => {
+              const voided = !!x.voided_at;
+              const st = STATUS_PILL[x.status];
+              return (
+                <tr key={x.id} className={clsx(voided && 'text-muted')}>
+                  <td className={clsx(td, 'whitespace-nowrap')}>{formatClock(Date.parse(x.created_at))}</td>
+                  <td className={clsx(td, 'whitespace-nowrap')}>{EXPENSE_CAT_LABEL[x.category] ?? x.category}</td>
+                  <td className={clsx(td, 'min-w-[180px]')}>
+                    <span className={clsx(voided && 'line-through')}>{x.description}</span>
+                    {voided || st || x.ref_type || x.flags?.length ? (
+                      <div className="mt-0.5 flex flex-wrap gap-1">
+                        {voided ? <Pill tone="served">Đã xóa{x.void_reason ? `: ${x.void_reason}` : ''}</Pill> : st ? <Pill tone={st.tone}>{st.label}</Pill> : null}
+                        {x.status === 'rejected' && !voided && x.void_reason ? <span className="text-xs text-muted">{x.void_reason}</span> : null}
+                        {x.ref_type ? <Pill tone="stock">Máy tự ghi</Pill> : null}
+                        {!voided ? x.flags?.map((f) => <Pill key={f} tone="danger">{FLAG_LABEL[f]}</Pill>) : null}
+                      </div>
+                    ) : null}
+                  </td>
+                  <td className={clsx(td, 'whitespace-nowrap text-right')}>
+                    <b className={clsx(voided && 'line-through')}>{formatVnd(x.amount)}</b>
+                    {x.photo ? (
+                      <div>
+                        <button type="button" className="text-xs font-semibold text-info hover:underline" onClick={() => setPhoto(x.photo)}>
+                          Xem ảnh
+                        </button>
+                      </div>
+                    ) : null}
+                  </td>
+                  <td className={clsx(td, 'whitespace-nowrap text-muted')}>{x.source === 'bank' ? `Chuyển khoản${x.recipient ? ` → ${x.recipient}` : ''}` : 'Tiền két'}</td>
+                  <td className={clsx(td, 'whitespace-nowrap font-semibold')}>{x.staff_name || '—'}</td>
+                  {canDelete ? (
+                    <td className={clsx(td, 'text-right')}>
+                      {!voided && !x.ref_type ? (
+                        <button type="button" aria-label="Xóa khoản chi" onClick={() => setDel(x)} className="inline-flex h-7 w-7 items-center justify-center rounded-btn border border-line bg-surface text-sm hover:bg-danger-soft hover:text-danger">
+                          ✕
+                        </button>
+                      ) : null}
+                    </td>
+                  ) : null}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {by.size ? (
+        <>
+          <span className="text-label font-semibold uppercase text-muted">Chi theo người ghi hôm nay</span>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-2.5">
+            {[...by.entries()]
+              .sort((a, b) => b[1].flag - a[1].flag || b[1].cash - a[1].cash)
+              .map(([n, v]) => (
+                <div key={n} className={clsx('rounded-btn border bg-surface p-3 text-center', v.flag ? 'border-danger' : 'border-line')}>
+                  <div className={clsx('font-display text-[22px] font-bold', v.flag && 'text-danger')}>{formatVnd(v.cash)}</div>
+                  <div className="mt-0.5 text-xs text-muted">
+                    <b className="text-fg">{n}</b> · {v.n} khoản · lấy từ két
+                    {v.bank ? (
+                      <>
+                        <br />
+                        Chuyển khoản {formatVnd(v.bank)}
+                      </>
+                    ) : null}
+                    <br />
+                    {v.flag ? <b className="text-danger">{v.flag} khoản cần xem</b> : 'Không có cảnh báo'}
+                  </div>
+                </div>
+              ))}
+          </div>
+          <span className="text-xs text-muted">
+            Nhãn đỏ <b>Sát hạn mức</b>: khoản tiền két từ 95% hạn mức của người ghi. <b>Có thể chia nhỏ</b>: cùng người ghi nhiều khoản cùng loại trong 60 phút, cộng lại vượt hạn mức, nên không ai phải duyệt.
+          </span>
+        </>
+      ) : null}
+      <span className="text-xs text-muted">Xóa một khoản chi cũng được ghi vào nhật ký kiểm soát.</span>
       {del ? (
         <DeleteExpense
           x={del}
           onClose={() => setDel(null)}
           onDone={() => {
             setDel(null);
-            void qc.invalidateQueries({ queryKey: ['expenses'] });
-            void qc.invalidateQueries({ queryKey: ['shift-current'] });
-            void qc.invalidateQueries({ queryKey: ['approvals'] });
+            refresh();
           }}
         />
       ) : null}
       {photo ? (
         <Modal title="Ảnh hóa đơn" onClose={() => setPhoto(null)}>
-          <AuthPhoto k={photo} className="max-h-[70vh] w-full rounded object-contain" />
+          <AuthPhoto k={photo} className="mx-auto max-h-[70vh] w-auto rounded object-contain" />
         </Modal>
       ) : null}
-      {bankForm ? (
-        <BankExpense
-          onClose={() => setBankForm(false)}
-          onDone={() => {
-            setBankForm(false);
-            void qc.invalidateQueries({ queryKey: ['expenses'] });
-          }}
-        />
+    </Panel>
+  );
+}
+
+const selectCls = 'min-h-[42px] w-full rounded-btn border border-line bg-surface px-3 text-md';
+
+/** Form ghi chi một dòng (prototype `.exp-form`). Chi chuyển khoản: QL/Chủ, bắt buộc người nhận (expense.md "Chi chuyển khoản"). */
+function ExpenseForm({ onDone }: { onDone: () => void }) {
+  const isOwner = useManage((s) => s.session?.staff.base === 'owner');
+  const canBank = isManager();
+  const [category, setCategory] = useState<string>('than');
+  const [desc, setDesc] = useState('');
+  const [amount, setAmount] = useState('');
+  const [source, setSource] = useState<'cash' | 'bank'>('cash');
+  const [recipient, setRecipient] = useState('');
+  const [photo, setPhoto] = useState<string | null>(null);
+  const [formKey, setFormKey] = useState(0);
+  const v = Number(amount.replace(/\D/g, '')) || 0;
+  const m = useMutation({
+    mutationFn: () => {
+      const id = uuidv7();
+      return api<{ status: 'done' | 'pending'; message: string }>(
+        'POST',
+        '/expenses',
+        { id, category, description: desc.trim(), amount: v, source, recipient: source === 'bank' ? recipient.trim() : null, photo },
+        { idempotencyKey: id },
+      );
+    },
+    onSuccess: (r) => {
+      toast(r.status === 'pending' ? 'Vượt hạn mức — đã gửi yêu cầu duyệt' : 'Đã ghi chi');
+      setDesc('');
+      setAmount('');
+      setRecipient('');
+      setPhoto(null);
+      setFormKey((k) => k + 1);
+      onDone();
+    },
+    onError: (e) => toast(errorMessage(e), 'danger'),
+  });
+  const ok = !!desc.trim() && v > 0 && (source === 'cash' || !!recipient.trim());
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="grid grid-cols-2 items-end gap-2 lg:grid-cols-[1.3fr_2fr_1fr_1fr_1.6fr]">
+        <Field label="Loại chi">
+          <select value={category} onChange={(e) => setCategory(e.target.value)} className={selectCls}>
+            {EXPENSE_CATS.map(([k, l]) => (
+              <option key={k} value={k}>{l}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Nội dung">
+          <Input value={desc} maxLength={200} placeholder="VD: 2 bao than" onChange={(e) => setDesc(e.target.value)} />
+        </Field>
+        <Field label="Số tiền">
+          <Input inputMode="numeric" placeholder="0" value={amount ? formatMoney(v) : ''} onChange={(e) => setAmount(e.target.value)} />
+        </Field>
+        <Field label="Trả bằng">
+          <select value={source} onChange={(e) => setSource(e.target.value as 'cash' | 'bank')} className={selectCls}>
+            <option value="cash">Tiền két</option>
+            {canBank ? <option value="bank">Chuyển khoản</option> : null}
+          </select>
+        </Field>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-label font-semibold uppercase text-muted">Ảnh hóa đơn{isOwner ? '' : ' (khuyến khích)'}</span>
+          <PhotoInput key={formKey} value={photo} onChange={setPhoto} label="Chọn ảnh" />
+        </div>
+      </div>
+      {source === 'bank' ? (
+        <div className="max-w-[360px]">
+          <Field label="Người nhận (bắt buộc)">
+            <Input value={recipient} maxLength={100} onChange={(e) => setRecipient(e.target.value)} />
+          </Field>
+        </div>
       ) : null}
+      <Button variant="primary" className="w-full lg:w-[210px]" disabled={m.isPending || !ok} onClick={() => m.mutate()}>
+        + Ghi chi
+      </Button>
     </div>
   );
 }
@@ -317,65 +642,6 @@ function DeleteExpense({ x, onClose, onDone }: { x: ExpenseRow; onClose: () => v
           <Input autoFocus value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} />
         </Field>
         <div className="text-sm text-muted">Xóa phiếu sẽ ghi nhật ký: ai xóa, khoản nào, số tiền.</div>
-      </div>
-    </Modal>
-  );
-}
-
-/** Chi chuyển khoản (expense.md): QL/Chủ — số tiền, danh mục, ghi chú, người nhận. Quỹ = bank. */
-function BankExpense({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const [category, setCategory] = useState<string>('nhapphu');
-  const [desc, setDesc] = useState('');
-  const [amount, setAmount] = useState('');
-  const [recipient, setRecipient] = useState('');
-  const [photo, setPhoto] = useState<string | null>(null);
-  const v = Number(amount.replace(/\D/g, '')) || 0;
-  const m = useMutation({
-    mutationFn: () => {
-      const id = uuidv7();
-      return api<{ status: 'done' | 'pending'; message: string }>(
-        'POST',
-        '/expenses',
-        { id, category, description: desc.trim(), amount: v, source: 'bank', recipient: recipient.trim(), photo },
-        { idempotencyKey: id },
-      );
-    },
-    onSuccess: (r) => {
-      toast(r.status === 'pending' ? 'Vượt hạn mức — đã gửi Chủ duyệt' : 'Đã ghi chi chuyển khoản');
-      onDone();
-    },
-    onError: (e) => toast(errorMessage(e), 'danger'),
-  });
-  return (
-    <Modal
-      title="Chi chuyển khoản"
-      onClose={onClose}
-      footer={
-        <Button variant="primary" size="lg" block disabled={m.isPending || !desc.trim() || !v || !recipient.trim()} onClick={() => m.mutate()}>
-          Ghi khoản chi
-        </Button>
-      }
-    >
-      <div className="flex flex-col gap-3">
-        <Field label="Danh mục">
-          <select value={category} onChange={(e) => setCategory(e.target.value)} className="min-h-[42px] rounded-btn border border-line bg-surface px-3">
-            {EXPENSE_CATS.map(([k, l]) => (
-              <option key={k} value={k}>{l}</option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Ghi chú">
-          <Input value={desc} maxLength={200} onChange={(e) => setDesc(e.target.value)} />
-        </Field>
-        <Field label="Số tiền">
-          <Input num inputMode="numeric" value={amount ? formatMoney(v) : ''} onChange={(e) => setAmount(e.target.value)} />
-        </Field>
-        <Field label="Người nhận (bắt buộc)">
-          <Input value={recipient} maxLength={100} onChange={(e) => setRecipient(e.target.value)} />
-        </Field>
-        <Field label="Ảnh hóa đơn (khuyến khích)">
-          <PhotoInput value={photo} onChange={setPhoto} />
-        </Field>
       </div>
     </Modal>
   );

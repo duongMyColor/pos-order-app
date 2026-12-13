@@ -133,3 +133,35 @@ export function LoginScreen({
     </div>
   );
 }
+
+/** Quản lý (SEC-04): chỉ nhập PIN 5 số — không ghép thiết bị, không chọn tên. */
+export function PinOnlyLoginScreen({ storeName, title, login }: { storeName: string; title: string; login: (pin: string) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async (pin: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await login(pin);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex min-h-screen items-center justify-center p-4">
+      <div className="flex w-full max-w-[420px] flex-col gap-5 rounded-lg border border-line bg-surface p-6 shadow">
+        <div className="flex items-center gap-3">
+          <span className="flex h-8 w-8 items-center justify-center rounded-btn bg-accent font-display font-bold text-accent-fg">Q</span>
+          <div>
+            <h1 className="m-0 text-lg font-bold">{storeName}</h1>
+            <div className="text-xs text-muted">{title}</div>
+          </div>
+        </div>
+        <div className="text-label font-semibold uppercase text-muted">Nhập PIN 5 số (Chủ / Quản lý)</div>
+        <PinPad onSubmit={submit} busy={busy} error={error} />
+      </div>
+    </div>
+  );
+}

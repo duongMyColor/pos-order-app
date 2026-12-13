@@ -1,46 +1,40 @@
 /**
- * Quản lý — ui/management-panel.md, design-system/13. Điều hướng chip ngang (CMP-M-01).
+ * Quản lý — ui/management-panel.md v0.2, design-system/13 CMP-M-01: appbar (Quản lý · Sổ sách · Tài liệu) + 4 chip mục.
  * Mỗi tab tải lười (CMP-M-20); mục không có quyền KHÔNG render (CMP-M-21).
  */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import clsx from 'clsx';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { Button, Chip, Toasts } from '../../design-system/components';
+import { Button, Chip, CountBadge, Toasts } from '../../design-system/components';
 import { api, onAuthEvents, setAuth } from '../../shared/api';
-import { delMeta, getMeta, setMeta, wipeDevice } from '../../shared/db';
-import { LoginScreen, PairScreen, type PairResult, type StaffOption } from '../../shared/screens';
+import { delMeta, getMeta, setMeta } from '../../shared/db';
+import { PinOnlyLoginScreen } from '../../shared/screens';
 import { ApproveModal } from '../pos/Approve';
 import { can, isManager, useManage, type ManageSession } from './session';
 
-const Dashboard = lazy(() => import('./tabs/Dashboard'));
-const Stock = lazy(() => import('./tabs/Stock'));
-const Shifts = lazy(() => import('./tabs/Shifts'));
-const Bank = lazy(() => import('./tabs/Bank'));
-const Audit = lazy(() => import('./tabs/Audit'));
-const Devices = lazy(() => import('./tabs/Devices'));
-const Approvals = lazy(() => import('./tabs/Approvals'));
+const Overview = lazy(() => import('./tabs/Overview'));
 const Books = lazy(() => import('./tabs/Books'));
-const RawMeat = lazy(() => import('./tabs/RawMeat'));
-const Ingredients = lazy(() => import('./tabs/Ingredients'));
-const Staff = lazy(() => import('./tabs/Staff'));
-const Promotions = lazy(() => import('./tabs/Promotions'));
-const Customers = lazy(() => import('./tabs/Customers'));
-const Settings = lazy(() => import('./tabs/Settings'));
-const Fraud = lazy(() => import('./tabs/Fraud'));
+const DocsPage = lazy(() => import('./docs/DocsPage'));
+const MoneySection = lazy(() => import('./Sections').then((m) => ({ default: m.MoneySection })));
+const StockSection = lazy(() => import('./Sections').then((m) => ({ default: m.StockSection })));
+const ConfigSection = lazy(() => import('./Sections').then((m) => ({ default: m.ConfigSection })));
+
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 15_000, retry: 1, refetchOnWindowFocus: true } } });
 
-type TabKey = 'dash' | 'approvals' | 'books' | 'stock' | 'raw' | 'ing' | 'shifts' | 'bank' | 'staff' | 'promo' | 'customers' | 'fraud' | 'audit' | 'settings' | 'devices';
+type SecKey = 'tong-quan' | 'tien' | 'kho' | 'caidat';
+type DocKey = 'bat-dau' | 'huong-dan' | 'quy-trinh' | 'so-sach-hd' | 'gian-lan';
+type ViewKey = 'quan-ly' | 'so-sach' | DocKey;
 
 export function App() {
-  const [boot, setBoot] = useState<'loading' | 'pair' | 'ready'>('loading');
+  const [boot, setBoot] = useState<'loading' | 'ready'>('loading');
   const session = useManage((s) => s.session);
   const storeName = useManage((s) => s.storeName);
 
   useEffect(() => {
     (async () => {
-      const dev = await getMeta<{ token: string }>('manage', 'device');
-      if (!dev) return setBoot('pair');
-      setAuth({ device: dev.token });
+      // SEC-04: Quản lý không ghép thiết bị — chỉ phiên đăng nhập PIN. Bỏ device token cũ (nếu máy từng ghép).
+      await delMeta('manage', 'device');
       const s = await getMeta<ManageSession>('manage', 'session');
       if (s) {
         setAuth({ session: s.token });
@@ -51,14 +45,13 @@ export function App() {
       setBoot('ready');
     })();
     onAuthEvents({
-      revoked: () => void wipeDevice('manage').then(() => location.reload()),
+      revoked: () => void logout(),
       sessionExpired: () => void logout(),
     });
   }, []);
 
-  const loadStaff = useCallback(async () => (await api<{ items: StaffOption[] }>('GET', '/auth/staff')).items, []);
-  const login = useCallback(async (staffId: string, pin: string) => {
-    const r = await api<{ token: string; staff: ManageSession['staff']; permissions: ManageSession['permissions'] }>('POST', '/auth/pin', { staff_id: staffId, pin });
+  const login = useCallback(async (pin: string) => {
+    const r = await api<{ token: string; staff: ManageSession['staff']; permissions: ManageSession['permissions'] }>('POST', '/auth/manage-pin', { pin });
     const s: ManageSession = { token: r.token, staff: r.staff, permissions: r.permissions };
     setAuth({ session: r.token });
     await setMeta('manage', 'session', s);
@@ -70,18 +63,11 @@ export function App() {
     }
   }, []);
 
-  const onPaired = async (r: PairResult) => {
-    await setMeta('manage', 'device', { token: r.token });
-    setAuth({ device: r.token });
-    setBoot('ready');
-  };
-
   if (boot === 'loading') return null;
-  if (boot === 'pair') return <PairScreen title="Ghép điện thoại Quản lý" defaultName="Điện thoại chủ" onPaired={onPaired} />;
   if (!session) {
     return (
       <>
-        <LoginScreen storeName={storeName} loadStaff={loadStaff} login={login} />
+        <PinOnlyLoginScreen storeName={storeName} title="Quản lý" login={login} />
         <Toasts />
       </>
     );
@@ -101,70 +87,152 @@ async function logout() {
   queryClient.clear();
 }
 
+/** Thanh trên (CMP-M-01 .mg-topbar): ca hiện tại · người đứng quầy. */
+function ShiftInfo() {
+  const cur = useQuery({
+    queryKey: ['shift-current'],
+    queryFn: () => api<{ shift: { name: string; opened_at: string; cashier_id: string } | null }>('GET', '/shifts/current'),
+    refetchInterval: 30_000,
+  });
+  const staff = useQuery({ queryKey: ['staff-login'], queryFn: () => api<{ items: Array<{ id: string; name: string }> }>('GET', '/auth/staff') });
+  const sh = cur.data?.shift;
+  if (!cur.data) return null;
+  if (!sh) return <span className="ml-auto text-sm text-muted">Chưa mở ca</span>;
+  const cashier = staff.data?.items.find((x) => x.id === sh.cashier_id)?.name;
+  const from = new Date(sh.opened_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+  return (
+    <span className="ml-auto flex flex-wrap items-center gap-3 text-sm text-muted">
+      <span>{sh.name} · từ {from}</span>
+      {cashier ? <span>NV order <b className="text-fg">{cashier}</b></span> : null}
+    </span>
+  );
+}
+
+const ROLE_NOTE: Record<string, string> = {
+  owner: 'Toàn quyền. 4 mục: Tổng quan · Tiền & Két · Kho · Cài đặt. Tổng quan là nơi kiểm tra quán và gian lận mỗi tối.',
+  manager: 'Điều hành ca tại quán. Giống Chủ nhưng không xem lãi lỗ, giá vốn, thiết lập ngân hàng.',
+};
+
 function Shell() {
   const session = useManage((s) => s.session)!;
   const storeName = useManage((s) => s.storeName);
-  // CMP-M-21: chỉ hiện mục người dùng có quyền.
-  const tabs: Array<{ key: TabKey; label: string; show: boolean }> = [
-    { key: 'dash', label: 'Tổng quan', show: can('report.revenue') === 'yes' },
-    { key: 'approvals', label: 'Chờ duyệt', show: isManager() },
-    { key: 'books', label: 'Sổ sách', show: session.staff.base === 'owner' },
-    { key: 'stock', label: 'Kho', show: can('stock.in') !== 'no' || isManager() },
-    { key: 'raw', label: 'Thịt sống', show: isManager() },
-    { key: 'ing', label: 'NL', show: isManager() },
-    { key: 'shifts', label: 'Ca / Két', show: isManager() },
-    { key: 'bank', label: 'Ngân hàng', show: can('cash.approve') === 'yes' },
-    { key: 'staff', label: 'NV', show: isManager() },
-    { key: 'promo', label: 'KM', show: can('promo.edit') === 'yes' },
-    { key: 'customers', label: 'Khách', show: isManager() },
-    { key: 'fraud', label: 'Gian lận', show: can('report.fraud') === 'yes' },
-    { key: 'audit', label: 'Nhật ký', show: isManager() },
-    { key: 'settings', label: 'Cài đặt', show: session.staff.base === 'owner' },
-    { key: 'devices', label: 'Thiết bị', show: isManager() },
+  const isOwner = session.staff.base === 'owner';
+  const manager = isManager();
+  const [view, setView] = useState<ViewKey>('quan-ly');
+  const [sec, setSec] = useState<SecKey>('tong-quan');
+  // Badge đếm yêu cầu chờ duyệt (management-panel.md v0.2 › Layout).
+  const pending = useQuery({
+    queryKey: ['approvals', 'pending'],
+    queryFn: () => api<{ items: unknown[] }>('GET', '/approvals?status=pending'),
+    enabled: manager,
+    refetchInterval: 60_000,
+  });
+  const nPending = pending.data?.items.length ?? 0;
+  const pages: Array<{ key: ViewKey; label: string; show: boolean; doc?: boolean }> = [
+    { key: 'quan-ly', label: 'Quản lý', show: true },
+    { key: 'so-sach', label: '📒 Sổ sách', show: isOwner },
+    { key: 'bat-dau', label: '🧭 Bắt đầu', show: true, doc: true },
+    { key: 'huong-dan', label: '📍 Hướng dẫn', show: true, doc: true },
+    { key: 'quy-trinh', label: '📘 Quy trình', show: true, doc: true },
+    { key: 'so-sach-hd', label: '📗 Hiểu Sổ sách', show: isOwner, doc: true },
+    { key: 'gian-lan', label: '🛡 Gian lận', show: isOwner && can('report.fraud') === 'yes', doc: true },
   ];
-  const visible = tabs.filter((t) => t.show);
-  const [tab, setTab] = useState<TabKey>(visible[0]?.key ?? 'stock');
+  const secs: Array<{ key: SecKey; label: string }> = [
+    { key: 'tong-quan', label: 'Tổng quan' },
+    { key: 'tien', label: 'Tiền & Két' },
+    { key: 'kho', label: 'Kho' },
+    { key: 'caidat', label: 'Cài đặt' },
+  ];
+  const goSec = (k: SecKey) => {
+    setView('quan-ly');
+    setSec(k);
+    window.scrollTo({ top: 0 });
+  };
+  const roleLabel = { owner: 'Chủ cửa hàng', manager: 'Quản lý', staff: 'Nhân viên' }[session.staff.base] ?? session.staff.role_id;
+  const visiblePages = pages.filter((p) => p.show);
   return (
     <div className="min-h-screen">
       <header className="sticky top-0 z-20 border-b border-line bg-surface">
-        <div className="flex items-center gap-3 px-4 py-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-btn bg-accent font-display font-bold text-accent-fg">Q</span>
-          <div className="min-w-0 flex-1">
-            <div className="truncate font-display font-bold">{storeName}</div>
-            <div className="text-xs text-muted">
-              {session.staff.name} · {{ owner: 'Chủ', manager: 'Quản lý', staff: 'Nhân viên' }[session.staff.base] ?? session.staff.role_id}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
+          <div className="mr-auto flex items-center gap-2.5">
+            <span className="grid h-8 w-8 place-items-center rounded-btn bg-accent font-display text-[15px] font-bold text-accent-fg">QQ</span>
+            <div className="leading-tight">
+              <h1 className="m-0 font-display text-lg font-bold">{storeName}</h1>
+              <small className="block text-xs text-muted">Quản lý quán · Vịt quay · Gà quay · Heo quay</small>
             </div>
           </div>
-          <Button size="sm" onClick={() => void logout()}>Đăng xuất</Button>
+          <nav className="flex max-w-full gap-1 overflow-x-auto rounded bg-surface-2 p-1" role="tablist">
+            {visiblePages.map((p, i) => (
+              <span key={p.key} className="contents">
+                {p.doc && !visiblePages[i - 1]?.doc ? (
+                  <span aria-hidden className="ml-1 self-center whitespace-nowrap border-l border-line px-1 pl-2.5 text-[10.5px] uppercase tracking-[.06em] text-muted">Tài liệu</span>
+                ) : null}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={view === p.key}
+                  onClick={() => (setView(p.key), window.scrollTo({ top: 0 }))}
+                  className={clsx(
+                    'flex items-center whitespace-nowrap rounded-sm px-3 py-[7px]',
+                    p.doc ? 'font-medium' : 'font-semibold',
+                    view === p.key ? 'bg-surface text-fg shadow' : 'text-muted hover:text-fg',
+                  )}
+                >
+                  {p.label}
+                  {p.key === 'quan-ly' ? <CountBadge n={nPending} /> : null}
+                </button>
+              </span>
+            ))}
+          </nav>
         </div>
-        <nav className="flex gap-2 overflow-x-auto px-4 pb-2">
-          {visible.map((t) => (
-            <Chip key={t.key} active={tab === t.key} onClick={() => setTab(t.key)}>
-              {t.label}
-            </Chip>
-          ))}
-        </nav>
       </header>
-      <main className="p-4">
-        <Suspense fallback={<div className="p-8 text-center text-muted">Đang tải…</div>}>
-          {tab === 'dash' ? <Dashboard /> : null}
-          {tab === 'stock' ? <Stock /> : null}
-          {tab === 'shifts' ? <Shifts /> : null}
-          {tab === 'bank' ? <Bank /> : null}
-          {tab === 'audit' ? <Audit /> : null}
-          {tab === 'devices' ? <Devices /> : null}
-          {tab === 'approvals' ? <Approvals /> : null}
-          {tab === 'books' ? <Books /> : null}
-          {tab === 'raw' ? <RawMeat /> : null}
-          {tab === 'ing' ? <Ingredients /> : null}
-          {tab === 'staff' ? <Staff /> : null}
-          {tab === 'promo' ? <Promotions /> : null}
-          {tab === 'customers' ? <Customers /> : null}
-          {tab === 'fraud' ? <Fraud /> : null}
-          {tab === 'settings' ? <Settings /> : null}
-        </Suspense>
-        {!visible.length ? <div className="p-8 text-center text-muted">Vai trò của bạn chưa có mục nào trong Quản lý.</div> : null}
-      </main>
+      {view === 'quan-ly' ? (
+        <main className="flex flex-col gap-3.5 px-4 pb-10 pt-4">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="grid h-10 w-10 flex-none place-items-center rounded-full bg-accent font-display text-lg font-bold text-accent-fg">
+                {session.staff.name.trim().charAt(0).toUpperCase()}
+              </span>
+              <div className="mr-1.5 flex flex-col leading-tight">
+                <b>{session.staff.name}</b>
+                <span className="text-sm text-muted">{roleLabel}</span>
+              </div>
+              <Button size="sm" onClick={() => void logout()}>Đăng xuất</Button>
+            </div>
+            {manager ? <ShiftInfo /> : null}
+          </div>
+          <nav className="flex gap-1.5 overflow-x-auto pb-0.5" aria-label="Mục quản lý">
+            {secs.map((t) => (
+              <Chip key={t.key} active={sec === t.key} onClick={() => setSec(t.key)}>
+                {t.label}
+                {t.key === 'tien' ? <CountBadge n={nPending} /> : null}
+              </Chip>
+            ))}
+          </nav>
+          <p className="-mt-1 mb-0 text-sm text-muted">{ROLE_NOTE[session.staff.base] ?? ''}</p>
+          <Suspense fallback={<div className="p-8 text-center text-muted">Đang tải…</div>}>
+            {sec === 'tong-quan' ? <Overview go={goSec} /> : null}
+            {sec === 'tien' ? <MoneySection /> : null}
+            {sec === 'kho' ? <StockSection /> : null}
+            {sec === 'caidat' ? <ConfigSection /> : null}
+          </Suspense>
+        </main>
+      ) : (
+        <main className="px-4 pb-10 pt-4">
+          <Suspense fallback={<div className="p-8 text-center text-muted">Đang tải…</div>}>
+            {view === 'so-sach' && isOwner ? <Books onGuide={() => (setView('so-sach-hd'), window.scrollTo({ top: 0 }))} onGoSettings={() => goSec('caidat')} /> : null}
+            {view !== 'so-sach' ? (
+              <DocsPage
+                page={view}
+                onNavigate={(t) => {
+                  if (t.view === 'quan-ly') goSec(t.sec ?? 'tong-quan');
+                  else (setView(t.view), window.scrollTo({ top: 0 }));
+                }}
+              />
+            ) : null}
+          </Suspense>
+        </main>
+      )}
       <ApproveModal />
       <Toasts />
     </div>

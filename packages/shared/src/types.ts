@@ -147,4 +147,6 @@ export interface StoreInfo {
   zalo_oa_url: string | null;
   /** Món tặng ở mốc lần mua thứ 20 (chủ cấu hình). */
   milestone_gift_item_id: string | null;
+  /** Mức lệch két chấp nhận (đồng) — Cài đặt › Hạn mức; lệch quá mức này máy báo chủ. Không gửi cho màn hình khách. */
+  cash_diff_limit?: number;
 }

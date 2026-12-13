@@ -1,6 +1,7 @@
 # Sổ chi & Két tiền
 
 > Status: Draft | Priority: P1 | Depends on: shift-cashier.md, auth-permissions.md
+> 13/12/2026 — Chủ dự án duyệt làm giống prototype: thêm nhãn "Sát hạn mức" / "Có thể chia nhỏ".
 
 ## Chi từ két
 
@@ -60,6 +61,14 @@ Bảng hiện tất cả chi trong ca / ngày:
 | 11:15 | Hà | Khác | 350.000 | Két | — | Chờ duyệt |
 
 Trạng thái: Đã chi | Chờ duyệt | Đã duyệt | Từ chối
+
+### Nhãn cần xem (flags)
+
+Máy gắn nhãn đỏ cho khoản chi **từ két** (tiền mặt) của người không phải Chủ:
+- **Sát hạn mức** (`near_limit`): số tiền ≥ 95% hạn mức chi/lần của người ghi và ≤ hạn mức.
+- **Có thể chia nhỏ** (`split`): cùng người + cùng loại chi trong 60 phút, cộng lại > hạn mức chi/lần.
+
+Ở Quản lý › Tiền & Két › Sổ chi hôm nay: nhãn hiện trên từng khoản, thẻ "Chi theo người ghi" ghi "N khoản cần xem".
 
 ## Xóa phiếu chi
 

@@ -32,10 +32,13 @@ export async function loadCatalog(db: DB, storeId: string): Promise<Catalog> {
     db.select().from(s.channelPrices).where(eq(s.channelPrices.store_id, storeId)),
   ]);
 
+  // Món đã xóa (xóa mềm) không còn trên menu/POS; đơn cũ giữ tên món trong order_items.
+  const live = new Set(items.filter((i) => i.deleted_at == null).map((i) => i.id));
   return {
     categories: cats.map((c) => ({ id: c.id, name: c.name, sort: c.sort })).sort((a, b) => a.sort - b.sort),
     stations: stations.map((x) => ({ id: x.id, name: x.name })),
     items: items
+      .filter((i) => live.has(i.id))
       .map((i) => ({
         id: i.id,
         category_id: i.category_id,
@@ -48,6 +51,7 @@ export async function loadCatalog(db: DB, storeId: string): Promise<Catalog> {
       }))
       .sort((a, b) => a.sort - b.sort),
     units: units
+      .filter((u) => live.has(u.item_id))
       .map((u) => ({
         id: u.id,
         item_id: u.item_id,

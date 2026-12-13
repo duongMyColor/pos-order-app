@@ -13,6 +13,8 @@ export interface Env {
   /** Secret (wrangler secret put). */
   PIN_PEPPER: string;
   SEPAY_API_KEY: string;
+  /** SEC-04: quán dùng cho đăng nhập Quản lý chỉ bằng PIN (tùy chọn; mặc định lấy quán duy nhất trong database). */
+  STORE_ID?: string;
   /** DB-09 sao lưu D1 → R2 (tùy chọn; thiếu thì bỏ qua). */
   BACKUP_ACCOUNT_ID?: string;
   BACKUP_API_TOKEN?: string;

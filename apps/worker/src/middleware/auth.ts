@@ -1,7 +1,7 @@
 /**
  * Xác thực 2 lớp (backend/04): thiết bị (SEC-01) + người (SEC-02), phân quyền (SEC-07),
  * approver token dùng 1 lần (SEC-08). Token gửi bằng header, không dùng cookie (SEC-06):
- *   X-Device-Token: <device token>     (mọi request từ thiết bị đã ghép)
+ *   X-Device-Token: <device token>     (mọi request từ thiết bị đã ghép; Quản lý web không gửi — SEC-04)
  *   Authorization: Bearer <session>    (sau khi đăng nhập PIN)
  *   X-Approver-Token: <token>          (khi hành động cần duyệt)
  */
@@ -49,21 +49,55 @@ export async function loadRole(c: Context<AppEnv>, storeId: string, roleId: stri
   return { base: r.base as BaseRole | 'none', perms: JSON.parse(r.permissions) as PermMatrix, login: r.login };
 }
 
-/** Thiết bị + phiên đăng nhập PIN còn hạn. */
-export const requireSession = createMiddleware<AppEnv>(async (c, next) => {
-  const device = await loadDevice(c, c.req.header('X-Device-Token'));
-  c.set('device', device);
-  const auth = c.req.header('Authorization');
-  const token = auth?.startsWith('Bearer ') ? auth.slice(7) : null;
-  if (!token) throw err.unauth();
+/** SEC-04: thiết bị chung "Web Quản lý" của quán — không có token để ghép, chỉ để gắn phiên + nhật ký. */
+export const webManageDeviceId = (storeId: string) => `web-manage-${storeId}`;
+
+/** Phiên còn hạn theo session token (chưa kiểm thiết bị). */
+export async function loadSessionRow(c: Context<AppEnv>, token: string) {
   const hash = await sha256Hex(token);
-  const db = c.get('db');
-  const s = await db
+  const s = await c
+    .get('db')
     .select()
     .from(sessions)
     .where(and(eq(sessions.token_hash, hash), isNull(sessions.closed_at), gt(sessions.expires_at, now())))
     .get();
-  if (!s || s.device_id !== device.id) throw err.unauth(ErrorCode.SESSION_EXPIRED, 'Phiên đã hết hạn, vui lòng nhập lại PIN');
+  return s ? { ...s, hash } : null;
+}
+
+/**
+ * Phiên Quản lý web (SEC-04): không có X-Device-Token → phiên phải thuộc thiết bị "Web Quản lý" của quán.
+ * Phiên của POS / thiết bị đã ghép thì vẫn bắt buộc gửi kèm device token như cũ.
+ */
+export async function webManageDevice(c: Context<AppEnv>, deviceId: string): Promise<DeviceCtx | null> {
+  const d = await c.get('db').select().from(devices).where(eq(devices.id, deviceId)).get();
+  if (!d || d.kind !== 'manage' || d.id !== webManageDeviceId(d.store_id) || d.revoked_at) return null;
+  return { id: d.id, store_id: d.store_id, kind: d.kind, name: d.name, offline_salt: d.offline_salt };
+}
+
+/** Thiết bị + phiên đăng nhập PIN còn hạn. */
+export const requireSession = createMiddleware<AppEnv>(async (c, next) => {
+  const auth = c.req.header('Authorization');
+  const token = auth?.startsWith('Bearer ') ? auth.slice(7) : null;
+  const deviceToken = c.req.header('X-Device-Token');
+  const expired = () => err.unauth(ErrorCode.SESSION_EXPIRED, 'Phiên đã hết hạn, vui lòng nhập lại PIN');
+  let device: DeviceCtx;
+  if (deviceToken) {
+    device = await loadDevice(c, deviceToken);
+    c.set('device', device);
+  }
+  if (!token) throw err.unauth();
+  const s = await loadSessionRow(c, token);
+  if (!s) throw expired();
+  if (deviceToken) {
+    if (s.device_id !== device!.id) throw expired();
+  } else {
+    const web = await webManageDevice(c, s.device_id);
+    if (!web) throw err.unauth(ErrorCode.DEVICE_REQUIRED, 'Thiết bị chưa được ghép với quán');
+    device = web;
+    c.set('device', device);
+  }
+  const hash = s.hash;
+  const db = c.get('db');
   const st = await db.select().from(staff).where(eq(staff.id, s.staff_id)).get();
   if (!st || !st.active || st.locked) throw err.unauth(ErrorCode.SESSION_EXPIRED, 'Tài khoản đã bị khóa');
   const role = await loadRole(c, st.store_id, st.role_id);

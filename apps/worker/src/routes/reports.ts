@@ -9,6 +9,7 @@ import { body, err, iso, now } from '../lib/http';
 import { denyDisplay, requireBase, requirePerm, requireSession } from '../middleware/auth';
 import { idempotent } from '../middleware/idempotency';
 import { AuditType, auditStmt } from '../services/audit';
+import { soldIn } from '../services/books-calc';
 
 const s = schema;
 export const reportRoutes = new Hono<AppEnv>();
@@ -46,7 +47,7 @@ reportRoutes.get('/reports/dashboard', requirePerm('report.revenue'), async (c) 
       .from(s.payments)
       .where(and(eq(s.payments.store_id, storeId), eq(s.payments.business_date, day)))
       .groupBy(s.payments.method),
-    db.select().from(s.finishedProducts).where(eq(s.finishedProducts.store_id, storeId)),
+    db.select().from(s.finishedProducts).where(eq(s.finishedProducts.store_id, storeId)).orderBy(sql`rowid`),
     db
       .select()
       .from(s.auditLog)
@@ -58,12 +59,25 @@ reportRoutes.get('/reports/dashboard', requirePerm('report.revenue'), async (c) 
       .from(s.payments)
       .where(and(eq(s.payments.store_id, storeId), eq(s.payments.qr_unmatched, true), sql`${s.payments.bank_ref} is null`)),
   ]);
+  // Thẻ "Loại đơn & thanh toán" + "Món bán chạy" cho cả QL (management-panel.md v0.3 › Tổng quan). Chỉ doanh thu, không có lãi/giá vốn.
+  // KPI "Doanh thu" của QL: so với hôm qua (management-panel.md › Tổng quan Quản lý mục 3).
+  const yday = businessDate(Date.parse(`${day}T12:00:00Z`) - 86_400_000);
+  const [channels, top, ydayRev] = await Promise.all([
+    db.all<{ channel: string; n: number; total: number }>(sql`SELECT o.channel AS channel, count(*) AS n, sum(o.total) AS total FROM orders o WHERE ${soldIn(storeId, day, day)} GROUP BY 1`),
+    db.all<{ name: string; qty: number; revenue: number }>(
+      sql`SELECT max(oi.item_name) AS name, sum(oi.qty) AS qty, sum(oi.qty * oi.unit_price) AS revenue FROM order_items oi JOIN orders o ON o.id = oi.order_id
+          WHERE ${soldIn(storeId, day, day)} AND oi.status <> 'void' GROUP BY oi.item_id ORDER BY revenue DESC LIMIT 8`,
+    ),
+    db.all<{ total: number | null }>(sql`SELECT sum(total) AS total FROM orders WHERE store_id = ${storeId} AND business_date = ${yday} AND status <> 'void'`),
+  ]);
   const o = ord[0]!;
   const by = Object.fromEntries(pay.map((p) => [p.method, p.total]));
+  const num = (v: unknown) => Number(v ?? 0);
   return c.json({
     date: day,
     orders: o.orders,
     revenue: o.revenue,
+    revenue_yesterday: num(ydayRev[0]?.total),
     avg: o.orders ? Math.round(o.revenue / o.orders) : 0,
     discount: o.discount,
     voided: o.voided,
@@ -71,6 +85,9 @@ reportRoutes.get('/reports/dashboard', requirePerm('report.revenue'), async (c) 
     cash: by.cash ?? 0,
     qr: by.qr ?? 0,
     qr_unmatched: unmatched[0]?.n ?? 0,
+    channels: Object.fromEntries(channels.map((x) => [x.channel, { orders: num(x.n), revenue: num(x.total) }])),
+    funds: { cash: num(by.cash) + num(by.cod), bank: num(by.qr) + num(by.mix), app: num(by.app) },
+    top_items: top.map((x) => ({ name: x.name, qty: num(x.qty), revenue: num(x.revenue) })),
     stock: prods.map((p) => ({ id: p.id, name: p.name, qty: p.qty, low: p.low, sold: p.sold, discard: p.discard, off: p.off })),
     alerts: alerts
       .filter((a) => a.type !== AuditType.SHIFT_CLOSE || (a.data && JSON.parse(a.data).alert))
