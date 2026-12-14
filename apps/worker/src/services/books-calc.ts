@@ -69,7 +69,7 @@ export interface StoreBooks {
   tax_pit: number;
   tax_threshold: number;
   tax_ex_app: boolean;
-  tax_mode: 'all' | 'over';
+  tax_mode: 'all';
   app_fee: Record<string, number>;
   fixed: FixedCost;
   opening_cash: number | null;
@@ -98,7 +98,7 @@ export async function loadStore(db: DB, storeId: string): Promise<StoreBooks> {
     tax_pit: Number(r.tax_pit ?? 15),
     tax_threshold: Number(r.tax_threshold ?? 1_000_000_000),
     tax_ex_app: Boolean(r.tax_ex_app),
-    tax_mode: r.tax_mode === 'over' ? 'over' : 'all',
+    tax_mode: 'all' as const,
     app_fee: parseJson<Record<string, number>>(r.app_fee as string, { GrabFood: 250, ShopeeFood: 250 }),
     fixed: { rent: Number(f.rent ?? 0), salary: Number(f.salary ?? 0), util: Number(f.util ?? f.utility ?? 0), other: Number(f.other ?? 0) },
     opening_cash: r.opening_cash == null ? null : Number(r.opening_cash),
@@ -170,6 +170,10 @@ WHERE p.store_id = ${S} AND p.business_date BETWEEN ${from} AND ${to} AND p.amou
   'Phí app ước tính #' || o.code || ' · ' || coalesce(o.source, ''), o.app_code, 'auto', o.staff_id, o.created_at, NULL, NULL, 'order', o.id, 0, 0, NULL
 FROM orders o
 WHERE o.store_id = ${S} AND o.business_date BETWEEN ${from} AND ${to} AND o.type = 'delivery' AND o.status <> 'void'`,
+    sql`SELECT 'disc:' || o.id, o.business_date, 'giamgia', 'out', 'none', (o.discount + o.points_discount),
+  'Giảm giá đơn #' || o.code || coalesce(' · ' || o.discount_label, ''), NULL, 'auto', o.staff_id, o.created_at, NULL, NULL, 'order', o.id, 0, 0, NULL
+FROM orders o
+WHERE o.store_id = ${S} AND o.business_date BETWEEN ${from} AND ${to} AND ${SOLD} AND (o.discount + o.points_discount) > 0`,
     sql`SELECT e.id, e.business_date,
   CASE WHEN e.ref_type = 'debt_pay' THEN 'trano'
        WHEN e.ref_type IN ('raw_buy', 'ingredient_purchase') OR e.category IN ('nhapthit', 'nhapphu') THEN 'nguyenlieu'
@@ -261,14 +265,20 @@ export interface PL {
   days: number;
   revenue: number;
   orders: number;
+  /** Giảm giá KM + điểm (giảm trừ DT). */
+  giamgia: number;
+  /** Hoàn tiền khách (giảm trừ DT). */
+  hoantien: number;
   app_revenue: number;
   app_fee: number;
   other_income: number;
   adj_in: number;
   net_revenue: number;
+  exempt: boolean;
   cogs_meat: number;
   cogs_waste: number;
   cogs_ingredients: number;
+  cogs_side: number;
   cogs: number;
   gross: number;
   opex: { vanhanh: number; luong: number; matbang: number; diennuoc: number; khac: number; depreciation: number; fund_diff: number; adj_out: number };
@@ -291,6 +301,7 @@ export interface PL {
     meat: Array<{ product_id: string; name: string; amount: number }>;
     ingredients: Array<{ key: string; name: string; amount: number }>;
     waste: { discard: number; meal: number; shrink: number };
+    side_cost: number;
   };
   /** Nhóm chi phí cố định có tháng đã ghi thực chi trong kỳ. */
   actual: string[];
@@ -302,7 +313,7 @@ interface ProductCost {
   cost: number;
 }
 
-/** Doanh thu năm trước ngày `before` (để tính thuế chế độ "over"). */
+/** Doanh thu trong [from, to] (dùng kiểm tra miễn thuế: DT năm < threshold). */
 async function revenueBetween(db: DB, storeId: string, from: string, to: string, exApp: boolean) {
   if (to < from) return 0;
   const r = await db.all<{ total: number }>(
@@ -317,9 +328,9 @@ export async function computePL(db: DB, st: StoreBooks, from: string, to: string
   const months = monthsBetween(from, to);
   const mFrom = months[0]!;
   const mTo = months[months.length - 1]!;
-  const [chan, meat, logs, counts, ingBuy, rawBuy, exps, groups, bookFixed, expFixed, assets, prods] = await Promise.all([
-    db.all<{ channel: string; n: number; total: number }>(
-      sql`SELECT o.channel AS channel, count(*) AS n, coalesce(sum(o.total), 0) AS total FROM orders o WHERE ${soldIn(S, from, to)} GROUP BY o.channel`,
+  const [chan, meat, logs, counts, ingBuy, rawBuy, exps, groups, bookFixed, expFixed, assets, prods, sideCostRows] = await Promise.all([
+    db.all<{ channel: string; n: number; subtotal: number; total: number; disc: number }>(
+      sql`SELECT o.channel AS channel, count(*) AS n, coalesce(sum(o.subtotal), 0) AS subtotal, coalesce(sum(o.total), 0) AS total, coalesce(sum(o.discount + o.points_discount), 0) AS disc FROM orders o WHERE ${soldIn(S, from, to)} GROUP BY o.channel`,
     ),
     db.all<{ pid: string; grams: number }>(
       sql`SELECT us.product_id AS pid, sum(oi.qty * us.grams) AS grams
@@ -359,14 +370,22 @@ export async function computePL(db: DB, st: StoreBooks, from: string, to: string
     ),
     db.all<{ price: number; months: number; bought_on: string; active: number }>(sql`SELECT price, months, bought_on, active FROM assets WHERE store_id = ${S}`),
     db.all<ProductCost>(sql`SELECT id, name, cost FROM finished_products WHERE store_id = ${S}`),
+    db.all<{ total: number }>(
+      sql`SELECT coalesce(sum(oi.qty * us.side_cost), 0) AS total
+          FROM order_items oi JOIN orders o ON o.id = oi.order_id
+          JOIN unit_stock us ON us.store_id = oi.store_id AND us.unit_id = oi.unit_id
+          WHERE ${soldIn(S, from, to)} AND oi.status <> 'void'`,
+    ),
   ]);
 
   const channels: PL['channels'] = {};
   let revenue = 0;
+  let giamgiaTotal = 0;
   let orders = 0;
   for (const c of chan) {
     channels[c.channel] = { orders: Number(c.n), revenue: Number(c.total) };
-    revenue += Number(c.total);
+    revenue += Number(c.subtotal);
+    giamgiaTotal += Number(c.disc);
     orders += Number(c.n);
   }
   const appRevenue = channels.delivery?.revenue ?? 0;
@@ -408,14 +427,16 @@ export async function computePL(db: DB, st: StoreBooks, from: string, to: string
     .sort((a, b) => b.amount - a.amount);
   if (expBy.nhapphu) ingRows.push({ key: 'nhapphu', name: 'Nhập nguyên liệu ghi ở Sổ chi', amount: expBy.nhapphu });
   const cogsIng = ingRows.reduce((a, r) => a + r.amount, 0);
-  const cogs = cogsMeat + cogsWaste + cogsIng;
+  const cogsSide = Number(sideCostRows[0]?.total ?? 0);
+  const cogs = cogsMeat + cogsWaste + cogsIng + cogsSide;
 
   const g = (k: string) => groups[k] ?? { in: 0, out: 0 };
   const appFee = g('phiapp').out - g('phiapp').in;
+  const hoantienAmt = g('hoantien').out - g('hoantien').in;
   const otherIncome = g('thukhac').in - g('thukhac').out;
   const adjIn = g('dieuchinh').in;
   const adjOut = g('dieuchinh').out;
-  const netRevenue = revenue - appFee + otherIncome + adjIn;
+  const netRevenue = revenue - giamgiaTotal - hoantienAmt - appFee + otherIncome + adjIn;
   const gross = netRevenue - cogs;
 
   // Chi phí cố định: tháng đã ghi thực chi → dùng số thực; chưa ghi → tạm phân bổ theo ngày.
@@ -471,14 +492,12 @@ export async function computePL(db: DB, st: StoreBooks, from: string, to: string
   const opexTotal = Object.values(opex).reduce((a, b) => a + b, 0);
   const pbt = gross - opexTotal;
 
-  // Thuế ước tính = (GTGT + TNCN) × doanh thu chịu thuế.
+  // Thuế ước tính: DT năm < threshold → miễn thuế; ≥ threshold → (GTGT + TNCN) × DT chịu thuế.
   const taxRev = revenue - (st.tax_ex_app ? appRevenue : 0);
-  let taxable = taxRev;
-  if (st.tax_mode === 'over') {
-    const y0 = `${from.slice(0, 4)}-01-01`;
-    const before = await revenueBetween(db, S, y0, addDays(from, -1), st.tax_ex_app);
-    taxable = Math.max(0, before + taxRev - st.tax_threshold) - Math.max(0, before - st.tax_threshold);
-  }
+  const y0 = `${from.slice(0, 4)}-01-01`;
+  const annualRev = await revenueBetween(db, S, y0, to, st.tax_ex_app);
+  const exempt = annualRev < st.tax_threshold;
+  const taxable = exempt ? 0 : taxRev;
   const tax = Math.round((taxable * (st.tax_vat + st.tax_pit)) / 1000);
 
   return {
@@ -487,14 +506,18 @@ export async function computePL(db: DB, st: StoreBooks, from: string, to: string
     days,
     revenue,
     orders,
+    giamgia: giamgiaTotal,
+    hoantien: hoantienAmt,
     app_revenue: appRevenue,
     app_fee: appFee,
     other_income: otherIncome,
     adj_in: adjIn,
     net_revenue: netRevenue,
+    exempt,
     cogs_meat: cogsMeat,
     cogs_waste: cogsWaste,
     cogs_ingredients: cogsIng,
+    cogs_side: cogsSide,
     cogs,
     gross,
     opex,
@@ -507,7 +530,7 @@ export async function computePL(db: DB, st: StoreBooks, from: string, to: string
     channels,
     purchases: { raw: Number(rawBuy[0]?.total ?? 0), meat_expense: expBy.nhapthit ?? 0, ingredients: cogsIng },
     meat_by_product: meatByProduct,
-    cogs_breakdown: { meat: meatRows, ingredients: ingRows, waste },
+    cogs_breakdown: { meat: meatRows, ingredients: ingRows, waste, side_cost: cogsSide },
     actual: [...actualUsed],
   };
 }
@@ -548,8 +571,8 @@ export async function appReceivables(db: DB, st: StoreBooks) {
  */
 export async function dailyGross(db: DB, st: StoreBooks, from: string, to: string) {
   const S = st.id;
-  const [rev, fee, meat, logs, counts, ing, exps, prods] = await Promise.all([
-    db.all<{ day: string; total: number }>(sql`SELECT ${REVDAY} AS day, coalesce(sum(o.total), 0) AS total FROM orders o WHERE ${soldIn(S, from, to)} GROUP BY 1`),
+  const [rev, fee, meat, logs, counts, ing, exps, prods, sideByDay] = await Promise.all([
+    db.all<{ day: string; subtotal: number; disc: number }>(sql`SELECT ${REVDAY} AS day, coalesce(sum(o.subtotal), 0) AS subtotal, coalesce(sum(o.discount + o.points_discount), 0) AS disc FROM orders o WHERE ${soldIn(S, from, to)} GROUP BY 1`),
     db.all<{ day: string; total: number }>(
       sql`SELECT o.business_date AS day, coalesce(sum((o.total * ${feeCase(st)}) / 1000), 0) AS total FROM orders o
           WHERE o.store_id = ${S} AND o.business_date BETWEEN ${from} AND ${to} AND o.type = 'delivery' AND o.status <> 'void' GROUP BY 1`,
@@ -575,14 +598,21 @@ export async function dailyGross(db: DB, st: StoreBooks, from: string, to: strin
           WHERE store_id = ${S} AND business_date BETWEEN ${from} AND ${to} AND status IN ('done', 'approved') AND voided_at IS NULL AND ref_type IS NULL AND category = 'nhapphu' GROUP BY 1`,
     ),
     db.all<ProductCost>(sql`SELECT id, name, cost FROM finished_products WHERE store_id = ${S}`),
+    db.all<{ day: string; total: number }>(
+      sql`SELECT ${REVDAY} AS day, coalesce(sum(oi.qty * us.side_cost), 0) AS total
+          FROM order_items oi JOIN orders o ON o.id = oi.order_id
+          JOIN unit_stock us ON us.store_id = oi.store_id AND us.unit_id = oi.unit_id
+          WHERE ${soldIn(S, from, to)} AND oi.status <> 'void' GROUP BY 1`,
+    ),
   ]);
   const cost = new Map(prods.map((p) => [p.id, Number(p.cost)]));
-  const out = new Map<string, { revenue: number; app_fee: number; cogs: number; gross: number }>();
-  const at = (d: string) => out.get(d) ?? (out.set(d, { revenue: 0, app_fee: 0, cogs: 0, gross: 0 }), out.get(d)!);
-  for (const r of rev) at(r.day).revenue += Number(r.total);
+  const out = new Map<string, { revenue: number; giamgia: number; app_fee: number; cogs: number; gross: number }>();
+  const at = (d: string) => out.get(d) ?? (out.set(d, { revenue: 0, giamgia: 0, app_fee: 0, cogs: 0, gross: 0 }), out.get(d)!);
+  for (const r of rev) { at(r.day).revenue += Number(r.subtotal); at(r.day).giamgia += Number(r.disc); }
   for (const r of fee) at(r.day).app_fee += Number(r.total);
   for (const r of [...meat, ...logs, ...counts]) at(r.day).cogs += Math.round((Number(r.grams) * (cost.get(r.pid) ?? 0)) / 1000);
   for (const r of [...ing, ...exps]) at(r.day).cogs += Number(r.total);
-  for (const v of out.values()) v.gross = v.revenue - v.app_fee - v.cogs;
+  for (const r of sideByDay) at(r.day).cogs += Number(r.total);
+  for (const v of out.values()) v.gross = v.revenue - v.giamgia - v.app_fee - v.cogs;
   return out;
 }

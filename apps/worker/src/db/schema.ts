@@ -40,7 +40,7 @@ export const stores = sqliteTable('stores', {
   tax_pit: integer('tax_pit').notNull().default(15),
   tax_threshold: integer('tax_threshold').notNull().default(1_000_000_000),
   tax_ex_app: bool('tax_ex_app').notNull().default(false),
-  tax_mode: text('tax_mode', { enum: ['all', 'over'] }).notNull().default('all'),
+  tax_mode: text('tax_mode', { enum: ['all'] }).notNull().default('all'),
   /** JSON {"GrabFood": 250, "ShopeeFood": 250} — phần nghìn. */
   app_fee: text('app_fee').notNull().default('{"GrabFood":250,"ShopeeFood":250}'),
   /** JSON {rent, salary, util, other} — đồng/tháng. */
@@ -50,8 +50,12 @@ export const stores = sqliteTable('stores', {
   books_start: text('books_start'),
   /** Mức lệch két chấp nhận (đồng) — lệch quá mức này máy báo chủ (shift-cashier.md, Cài đặt › Hạn mức). */
   cash_diff_limit: integer('cash_diff_limit').notNull().default(20_000),
+  /** Ngưỡng food cost % — cảnh báo khi COGS/DT vượt ngưỡng (bookkeeping.md). Phần nghìn, default 400 = 40%. */
+  food_cost_threshold: integer('food_cost_threshold').notNull().default(400),
+  /** Nghỉ phép/ốm vẫn tính công (attendance.md v1.2). */
+  paid_leave: bool('paid_leave').notNull().default(false),
   ...ts(),
-}, () => [inList('stores_tax_mode', 'tax_mode', ['all', 'over'])]);
+}, () => [inList('stores_tax_mode', 'tax_mode', ['all'])]);
 
 export const areas = sqliteTable('areas', {
   id: text('id').primaryKey(),
@@ -96,10 +100,13 @@ export const staff = sqliteTable('staff', {
   locked: bool('locked').notNull().default(false),
   pin_fails: integer('pin_fails').notNull().default(0),
   pin_locked_until: integer('pin_locked_until'),
+  wage_type: text('wage_type', { enum: ['hourly', 'daily', 'monthly'] }).notNull().default('daily'),
+  wage_rate: integer('wage_rate').notNull().default(0),
   ...ts(),
 }, (t) => [
   index('staff_store').on(t.store_id),
   uniqueIndex('staff_pin_lookup').on(t.store_id, t.pin_lookup),
+  inList('staff_wage_type', 'wage_type', ['hourly', 'daily', 'monthly']),
 ]);
 
 export const devices = sqliteTable('devices', {
@@ -209,6 +216,8 @@ export const unitStock = sqliteTable('unit_stock', {
   unit_id: text('unit_id').notNull(),
   product_id: text('product_id').notNull(),
   grams: integer('grams').notNull(),
+  /** Phụ liệu kèm món — SIDE_COST (VND/đơn vị bán). */
+  side_cost: integer('side_cost').notNull().default(0),
   ...ts(),
 }, (t) => [primaryKey({ columns: [t.store_id, t.unit_id, t.product_id] })]);
 
@@ -280,6 +289,8 @@ export const stockLogs = sqliteTable('stock_logs', {
   /** Gram. */
   qty: integer('qty').notNull(),
   con: integer('con'),
+  /** Giá nhập/kg (VND) khi type='in' — BQGQ (bookkeeping.md). */
+  unit_cost: integer('unit_cost'),
   reason: text('reason').notNull().default(''),
   staff_id: text('staff_id').notNull(),
   approved_by: text('approved_by'),
@@ -667,8 +678,8 @@ export const expenses = sqliteTable('expenses', {
 
 // ---------- 12. Sổ sách (bookkeeping.md) ----------
 export const BOOK_GROUPS = [
-  'ban', 'thukhac', 'coc', 'appve', 'von', 'phiapp', 'hoantien', 'nguyenlieu', 'vanhanh', 'luong', 'matbang',
-  'diennuoc', 'khac', 'thue', 'trano', 'rutvon', 'taisan', 'chuyenquy', 'chenhquy', 'boithuong', 'dieuchinh',
+  'ban', 'thukhac', 'coc', 'appve', 'von', 'phiapp', 'hoantien', 'giamgia', 'nguyenlieu', 'vanhanh', 'luong', 'matbang',
+  'diennuoc', 'khac', 'thue', 'trano', 'rutvon', 'taisan', 'thanhlytaisan', 'chuyenquy', 'chenhquy', 'boithuong', 'dieuchinh',
 ] as const;
 export const bookEntries = sqliteTable('book_entries', {
   id: text('id').primaryKey(),
@@ -776,6 +787,23 @@ export const attendance = sqliteTable('attendance', {
   note: text('note'),
   ...ts(),
 }, (t) => [index('attendance_day').on(t.store_id, t.day), index('attendance_staff').on(t.store_id, t.staff_id, t.day)]);
+
+// ---------- 14b. Nghỉ phép (attendance.md v1.2) ----------
+export const LEAVE_TYPES = ['P', 'KP', 'O'] as const;
+export const leaves = sqliteTable('leaves', {
+  id: text('id').primaryKey(),
+  store_id: storeId(),
+  staff_id: text('staff_id').notNull(),
+  day: text('day').notNull(),
+  type: text('type').notNull(),
+  reason: text('reason').notNull(),
+  recorded_by: text('recorded_by').notNull(),
+  cancelled: bool('cancelled').notNull().default(false),
+  ...ts(),
+}, (t) => [
+  inList('leaves_type', 'type', LEAVE_TYPES),
+  index('leaves_staff_day').on(t.store_id, t.staff_id, t.day),
+]);
 
 // ---------- 15. Đối chiếu của chủ (fraud-detection.md "Mua thử bí mật"; management-panel.md › Tổng quan "Đã xử lý") ----------
 export const mysteryBuys = sqliteTable('mystery_buys', {

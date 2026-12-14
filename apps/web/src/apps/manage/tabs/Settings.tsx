@@ -39,6 +39,8 @@ export function CostCards() {
         <>
           <FixedCostForm key={st.id} st={st} />
           <FeesRow key={`fee-${st.id}`} st={st} />
+          <FoodCostThresholdForm key={`fct-${st.food_cost_threshold}`} value={st.food_cost_threshold} />
+          <PaidLeaveToggle key={`pl-${st.paid_leave}`} value={st.paid_leave} />
         </>
       ) : (
         <EmptyState>{q.isLoading ? 'Đang tải…' : 'Không tải được cài đặt'}</EmptyState>
@@ -114,6 +116,40 @@ function CashLimitForm({ value }: { value: number }) {
         ) : null}
       </div>
     </Field>
+  );
+}
+
+function FoodCostThresholdForm({ value }: { value: number }) {
+  const save = useSaveStore('Đã lưu ngưỡng food cost');
+  const [v, setV] = useState<number | null>(value);
+  const dirty = v != null && v !== value;
+  const pct = v != null ? (v / 10).toFixed(1).replace('.0', '') : '—';
+  return (
+    <Field label={`Ngưỡng Food cost % (${pct}%)`} hint="Vượt ngưỡng → báo cáo hiện cảnh báo đỏ. Nhập phần nghìn, VD 400 = 40%.">
+      <div className="flex gap-2">
+        <div className="flex-1">
+          <IntInput value={v} max={1000} onChange={setV} />
+        </div>
+        {dirty ? (
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({ food_cost_threshold: v })}>
+            Lưu
+          </Button>
+        ) : null}
+      </div>
+    </Field>
+  );
+}
+
+function PaidLeaveToggle({ value }: { value: boolean }) {
+  const save = useSaveStore('Đã lưu cài đặt nghỉ phép');
+  return (
+    <div className="flex items-center justify-between gap-3 rounded border border-line bg-surface-2 px-4 py-3">
+      <div className="flex flex-col gap-0.5">
+        <span className="text-sm font-semibold">Nghỉ phép tính công</span>
+        <span className="text-xs text-muted">Bật: nghỉ Phép (P) và Ốm (O) vẫn tính ngày công khi trả lương theo ngày.</span>
+      </div>
+      <Switch checked={value} onChange={(v) => { if (!save.isPending) save.mutate({ paid_leave: v }); }} label="Nghỉ phép tính công" />
+    </div>
   );
 }
 
@@ -214,7 +250,7 @@ interface StoreSettings {
   tax_pit: number;
   tax_threshold: number;
   tax_ex_app: boolean;
-  tax_mode: 'all' | 'over';
+  tax_mode: 'all';
   app_fee: { GrabFood: number; ShopeeFood: number };
   fixed_cost: { rent: number; salary: number; util: number; other: number };
   opening_cash: number | null;
@@ -222,6 +258,8 @@ interface StoreSettings {
   books_start: string | null;
   locked_until: string | null;
   cash_diff_limit: number;
+  food_cost_threshold: number;
+  paid_leave: boolean;
 }
 
 function useStore(enabled = true) {
@@ -596,9 +634,9 @@ function UnitForm({ menu, item, unit, onClose }: { menu: MenuResp; item: MenuIte
   const [name, setName] = useState(unit?.name ?? '');
   const [price, setPrice] = useState<number | null>(unit?.price ?? null);
   const [cp, setCp] = useState<Record<Src, number | null>>({ GrabFood: unit?.channel_prices.GrabFood ?? null, ShopeeFood: unit?.channel_prices.ShopeeFood ?? null });
-  const [stock, setStock] = useState<Array<{ product_id: string; grams: number | null }>>(unit?.stock ?? []);
+  const [stock, setStock] = useState<Array<{ product_id: string; grams: number | null; side_cost: number | null }>>(unit?.stock.map((x) => ({ ...x, side_cost: x.side_cost ?? 0 })) ?? []);
   const [sort, setSort] = useState<number | null>(unit?.sort ?? null);
-  const body = { name: name.trim(), price: price ?? 0, channel_prices: cp, stock: stock.filter((x) => x.product_id && x.grams).map((x) => ({ product_id: x.product_id, grams: x.grams! })), ...(sort != null ? { sort } : {}) };
+  const body = { name: name.trim(), price: price ?? 0, channel_prices: cp, stock: stock.filter((x) => x.product_id && x.grams).map((x) => ({ product_id: x.product_id, grams: x.grams!, side_cost: x.side_cost ?? 0 })), ...(sort != null ? { sort } : {}) };
   const save = useMenuMutation(() => (unit ? api('PATCH', `/menu/units/${unit.id}`, body) : api('POST', `/menu/items/${item.id}/units`, body)), unit ? 'Đã lưu' : 'Đã thêm đơn vị', onClose);
   const del = useMenuMutation(() => api('DELETE', `/menu/units/${unit!.id}`), 'Đã xóa đơn vị', onClose);
   const priceChanged = unit && price !== unit.price;
@@ -640,10 +678,13 @@ function UnitForm({ menu, item, unit, onClose }: { menu: MenuResp; item: MenuIte
                 <div className="w-28">
                   <IntInput value={x.grams} max={100_000} placeholder="gram" onChange={(v) => setStock((a) => a.map((y, j) => (j === i ? { ...y, grams: v } : y)))} />
                 </div>
+                <div className="w-28">
+                  <MoneyInput value={x.side_cost} placeholder="Phụ liệu" onChange={(v) => setStock((a) => a.map((y, j) => (j === i ? { ...y, side_cost: v } : y)))} />
+                </div>
                 <Button size="sm" variant="ghost" aria-label="Bỏ" onClick={() => setStock((a) => a.filter((_, j) => j !== i))}>×</Button>
               </div>
             ))}
-            {stock.length < 5 ? <Button size="sm" onClick={() => setStock((a) => [...a, { product_id: '', grams: null }])}>+ Thành phẩm</Button> : null}
+            {stock.length < 5 ? <Button size="sm" onClick={() => setStock((a) => [...a, { product_id: '', grams: null, side_cost: null }])}>+ Thành phẩm</Button> : null}
           </div>
         </Field>
       </div>

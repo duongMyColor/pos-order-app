@@ -26,7 +26,7 @@ interface AttendanceData {
   today: string;
   me: string;
   /** sales: đơn đã bán hôm nay do NV này nhận — null khi người xem không có quyền xem doanh thu (report.revenue). */
-  staff: Array<{ id: string; name: string; role: string; working: boolean; open_id: string | null; entries: Entry[]; sales?: { orders: number; revenue: number } | null }>;
+  staff: Array<{ id: string; name: string; role: string; working: boolean; open_id: string | null; entries: Entry[]; sales?: { orders: number; revenue: number } | null; leave?: { id: string; type: string; reason: string } | null }>;
   forgotten: Array<Entry & { name: string }>;
   sheet: Array<{ staff_id: string; name: string; days: Record<string, number>; work_days: number; total_hours: number }>;
 }
@@ -38,6 +38,10 @@ const hhmm = (iso: string | null) => (iso ? new Date(Date.parse(iso) + VN).toISO
 const toLocal = (iso: string | null) => (iso ? new Date(Date.parse(iso) + VN).toISOString().slice(0, 16) : '');
 const fromLocal = (v: string) => new Date(Date.parse(`${v}:00Z`) - VN).toISOString();
 const hoursText = (h: number) => (Number.isInteger(h) ? `${h}` : h.toFixed(1)).replace('.', ',');
+
+const LEAVE_LABEL: Record<string, string> = { P: 'Phép', KP: 'K.phép', O: 'Ốm' };
+const LEAVE_COLOR: Record<string, string> = { P: 'text-info', KP: 'text-danger', O: 'text-warn' };
+const LEAVE_BG: Record<string, string> = { P: 'bg-info/10', KP: 'bg-danger/10', O: 'bg-warn/10' };
 
 export function useAttendance(month?: string) {
   return useQuery({ queryKey: ['attendance', month ?? ''], queryFn: () => api<AttendanceData>('GET', `/attendance${month ? `?month=${month}` : ''}`), refetchInterval: 60_000 });
@@ -57,17 +61,20 @@ export function ForgotClockOutWarning() {
 
 /** Thẻ "Chấm công hôm nay" (ui/management-panel.md › Cài đặt mục 1) — bảng gọn, link sang Bảng giờ công. */
 export default function Attendance() {
-  const [tab, setTab] = useState<'today' | 'sheet'>('today');
+  const [tab, setTab] = useState<'today' | 'sheet' | 'payroll'>('today');
+  const title = tab === 'today' ? 'Chấm công hôm nay' : tab === 'sheet' ? 'Bảng giờ công' : 'Bảng lương tháng';
   return (
     <Panel
-      title={tab === 'today' ? 'Chấm công hôm nay' : 'Bảng giờ công'}
+      title={title}
       action={
-        <Button size="sm" variant="ghost" className="text-info" onClick={() => setTab(tab === 'today' ? 'sheet' : 'today')}>
-          {tab === 'today' ? 'Bảng giờ công →' : '← Chấm công hôm nay'}
-        </Button>
+        <div className="flex gap-2">
+          {tab !== 'today' && <Button size="sm" variant="ghost" className="text-info" onClick={() => setTab('today')}>← Hôm nay</Button>}
+          {tab !== 'sheet' && <Button size="sm" variant="ghost" className="text-info" onClick={() => setTab('sheet')}>Giờ công</Button>}
+          {tab !== 'payroll' && <Button size="sm" variant="ghost" className="text-info" onClick={() => setTab('payroll')}>Bảng lương</Button>}
+        </div>
       }
     >
-      {tab === 'today' ? <Today /> : <Sheet />}
+      {tab === 'today' ? <Today /> : tab === 'sheet' ? <Sheet /> : <Payroll />}
     </Panel>
   );
 }
@@ -84,6 +91,12 @@ function Today() {
   const q = useAttendance();
   const staffQ = useQuery({ queryKey: ['staff'], queryFn: () => api<{ items: Array<{ id: string; shift: string | null }> }>('GET', '/staff'), enabled: isManager() });
   const [edit, setEdit] = useState<(Entry & { name: string }) | null>(null);
+  const [leaveTarget, setLeaveTarget] = useState<{ id: string; name: string } | null>(null);
+  const cancelLeave = useMutation({
+    mutationFn: (leaveId: string) => api('DELETE', `/attendance/leave/${leaveId}`),
+    onSuccess: () => { toast('Đã hủy nghỉ'); void qc.invalidateQueries({ queryKey: ['attendance'] }); },
+    onError: onErr,
+  });
   const clock = useMutation({
     mutationFn: (staffId: string) => {
       const id = uuidv7();
@@ -154,14 +167,34 @@ function Today() {
                   ) : null}
                   <Td r className="whitespace-nowrap">
                     <span className="inline-flex gap-1.5">
-                      {editable && !self ? (
-                        <Button size="sm" variant="ghost" onClick={() => setEdit({ ...editable, name: st.name })}>
-                          Sửa giờ
-                        </Button>
-                      ) : null}
-                      <Button size="sm" disabled={self || clock.isPending} title={self ? 'Không tự chấm công cho mình' : undefined} onClick={() => clock.mutate(st.id)}>
-                        {st.working ? 'Chấm ra' : 'Chấm vào'}
-                      </Button>
+                      {st.leave ? (
+                        <>
+                          <Pill tone={st.leave.type === 'O' ? 'low' : st.leave.type === 'KP' ? 'danger' : 'new'}>
+                            {LEAVE_LABEL[st.leave.type] ?? st.leave.type}
+                          </Pill>
+                          {!self ? (
+                            <Button size="sm" variant="ghost" className="text-danger" disabled={cancelLeave.isPending} onClick={() => cancelLeave.mutate(st.leave!.id)}>
+                              Hủy nghỉ
+                            </Button>
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          {editable && !self ? (
+                            <Button size="sm" variant="ghost" onClick={() => setEdit({ ...editable, name: st.name })}>
+                              Sửa giờ
+                            </Button>
+                          ) : null}
+                          {!st.working && !first && !self ? (
+                            <Button size="sm" variant="ghost" className="text-warn" onClick={() => setLeaveTarget({ id: st.id, name: st.name })}>
+                              Nghỉ
+                            </Button>
+                          ) : null}
+                          <Button size="sm" disabled={self || clock.isPending} title={self ? 'Không tự chấm công cho mình' : undefined} onClick={() => clock.mutate(st.id)}>
+                            {st.working ? 'Chấm ra' : 'Chấm vào'}
+                          </Button>
+                        </>
+                      )}
                     </span>
                   </Td>
                 </tr>
@@ -172,6 +205,7 @@ function Today() {
       )}
       <span className="text-xs text-muted">Quản lý bấm Chấm vào / Chấm ra cho từng người. Không ai tự chấm công cho mình. Sửa giờ phải ghi lý do.</span>
       {edit ? <EditModal entry={edit} onClose={() => setEdit(null)} /> : null}
+      {leaveTarget ? <LeaveModal staff={leaveTarget} today={d.today} onClose={() => setLeaveTarget(null)} /> : null}
     </div>
   );
 }
@@ -219,6 +253,63 @@ function EditModal({ entry, onClose }: { entry: Entry & { name: string }; onClos
   );
 }
 
+const DAY_MS = 86_400_000;
+
+function LeaveModal({ staff, today, onClose }: { staff: { id: string; name: string }; today: string; onClose: () => void }) {
+  const qc = useQueryClient();
+  const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - DAY_MS).toISOString().slice(0, 10);
+  const [day, setDay] = useState(today);
+  const [type, setType] = useState<string>('P');
+  const [reason, setReason] = useState('');
+  const save = useMutation({
+    mutationFn: () => {
+      const id = uuidv7();
+      return api('POST', '/attendance/leave', { id, staff_id: staff.id, day, type, reason: reason.trim() });
+    },
+    onSuccess: () => {
+      toast('Đã ghi nghỉ');
+      void qc.invalidateQueries({ queryKey: ['attendance'] });
+      onClose();
+    },
+    onError: onErr,
+  });
+  return (
+    <Modal
+      title={`Ghi nghỉ — ${staff.name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Hủy</Button>
+          <Button variant="primary" disabled={!reason.trim() || save.isPending} onClick={() => save.mutate()}>
+            Ghi nghỉ
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <Field label="Ngày">
+          <div className="flex gap-2">
+            <Button size="sm" variant={day === today ? 'primary' : 'ghost'} onClick={() => setDay(today)}>Hôm nay</Button>
+            <Button size="sm" variant={day === yesterday ? 'primary' : 'ghost'} onClick={() => setDay(yesterday)}>Hôm qua</Button>
+          </div>
+        </Field>
+        <Field label="Loại nghỉ">
+          <div className="flex gap-2">
+            {(['P', 'KP', 'O'] as const).map((t) => (
+              <Button key={t} size="sm" variant={type === t ? 'primary' : 'ghost'} onClick={() => setType(t)}>
+                {LEAVE_LABEL[t]}
+              </Button>
+            ))}
+          </div>
+        </Field>
+        <Field label="Lý do (bắt buộc)">
+          <Input value={reason} maxLength={200} placeholder="VD: nghỉ phép năm, ốm, việc gia đình" onChange={(e) => setReason(e.target.value)} />
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
 async function downloadCsv(month: string) {
   const a = getAuth();
   const res = await fetch(`/api/v1/attendance?month=${month}&format=csv`, {
@@ -249,7 +340,7 @@ function Sheet() {
         </Field>
         <Button onClick={() => void downloadCsv(month).catch(onErr)}>Xuất CSV</Button>
       </div>
-      <div className="text-xs text-muted">Chỉ tính các lượt đã ra ca. Bản này không tính lương — chủ tự tính từ bảng giờ công.</div>
+      <div className="text-xs text-muted">Chỉ tính các lượt đã ra ca. Xem Bảng lương để tính lương từ giờ công.</div>
       {q.isLoading ? <div className="text-muted">Đang tải…</div> : null}
       {q.data && !q.data.sheet.length ? <EmptyState>Chưa có giờ công trong tháng</EmptyState> : null}
       {q.data?.sheet.length ? (
@@ -283,6 +374,124 @@ function Sheet() {
             </tbody>
           </table>
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+// ================================================================= Bảng lương tháng (attendance.md "Bảng lương tháng")
+interface PayrollRow {
+  staff_id: string;
+  name: string;
+  wage_type: 'hourly' | 'daily' | 'monthly';
+  wage_rate: number;
+  days_worked: number;
+  total_hours: number;
+  days: Record<string, number>;
+  leaves: Record<string, { type: string; reason: string; id: string }>;
+  paid_leave_days: number;
+  salary: number;
+}
+interface PayrollData {
+  month: string;
+  payroll: PayrollRow[];
+  total_salary: number;
+  already_booked: boolean;
+  paid_leave: boolean;
+}
+
+const WAGE_SHORT: Record<string, string> = { hourly: 'Giờ', daily: 'Ngày', monthly: 'Tháng' };
+
+export function Payroll() {
+  const qc = useQueryClient();
+  const [month, setMonth] = useState(() => new Date(Date.now() + VN).toISOString().slice(0, 7));
+  const q = useQuery({ queryKey: ['payroll', month], queryFn: () => api<PayrollData>('GET', `/attendance/payroll?month=${month}`) });
+  const book = useMutation({
+    mutationFn: () => api('POST', '/attendance/payroll/book', { month }),
+    onSuccess: () => {
+      toast('Đã ghi lương vào sổ sách');
+      void qc.invalidateQueries({ queryKey: ['payroll'] });
+      void qc.invalidateQueries({ queryKey: ['books'] });
+    },
+    onError: onErr,
+  });
+  const d = q.data;
+  const days = (() => {
+    const [y, m] = month.split('-').map(Number) as [number, number];
+    const n = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return Array.from({ length: n }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
+  })();
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label="Tháng">
+          <Input type="month" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+        </Field>
+      </div>
+      <div className="text-xs text-muted">Lương tính từ giờ công × đơn giá. Cài loại lương và đơn giá ở Nhân viên › Sửa.</div>
+      {q.isLoading ? <div className="text-muted">Đang tải…</div> : null}
+      {q.error ? <InfoBox tone="danger">{errorMessage(q.error)}</InfoBox> : null}
+      {d && !d.payroll.length ? <EmptyState>Chưa có dữ liệu chấm công trong tháng</EmptyState> : null}
+      {d && d.payroll.length ? (
+        <>
+          <div className="overflow-x-auto rounded border border-line bg-surface">
+            <table className="w-full border-collapse text-sm">
+              <thead>
+                <tr className="bg-surface-2 text-xs text-muted">
+                  <th className="sticky left-0 z-10 bg-surface-2 p-2 text-left">NV</th>
+                  <th className="p-1 text-center font-normal">Loại</th>
+                  <th className="p-1 text-right font-normal">Đơn giá</th>
+                  {days.map((dd) => (
+                    <th key={dd} className="p-1 text-center font-normal">{dd.slice(8)}</th>
+                  ))}
+                  <th className="p-2 text-right">Ngày</th>
+                  {d.paid_leave ? <th className="p-2 text-right">N.phép</th> : null}
+                  <th className="p-2 text-right">Giờ</th>
+                  <th className="p-2 text-right">Lương</th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.payroll.map((r) => (
+                  <tr key={r.staff_id} className="border-t border-line">
+                    <td className="sticky left-0 z-10 whitespace-nowrap bg-surface p-2 font-semibold">{r.name}</td>
+                    <td className="p-1 text-center text-xs text-muted">{WAGE_SHORT[r.wage_type]}</td>
+                    <td className="whitespace-nowrap p-1 text-right tabular-nums text-xs">{formatVnd(r.wage_rate)}</td>
+                    {days.map((dd) => {
+                      const lv = r.leaves[dd];
+                      return (
+                        <td key={dd} className={`p-1 text-center tabular-nums ${lv ? LEAVE_BG[lv.type] ?? '' : ''}`} title={lv ? `${LEAVE_LABEL[lv.type] ?? lv.type}: ${lv.reason}` : undefined}>
+                          {lv ? <span className={`text-xs font-semibold ${LEAVE_COLOR[lv.type] ?? ''}`}>{lv.type}</span> : r.days[dd] != null ? hoursText(r.days[dd]!) : ''}
+                        </td>
+                      );
+                    })}
+                    <td className="p-2 text-right tabular-nums">{r.days_worked}</td>
+                    {d.paid_leave ? <td className="p-2 text-right tabular-nums">{r.paid_leave_days || ''}</td> : null}
+                    <td className="p-2 text-right tabular-nums">{hoursText(r.total_hours)}</td>
+                    <td className="p-2 text-right font-semibold tabular-nums">{formatVnd(r.salary)}</td>
+                  </tr>
+                ))}
+                <tr className="border-t-2 border-line font-bold">
+                  <td className="sticky left-0 z-10 bg-surface p-2" colSpan={3}>Tổng</td>
+                  {days.map((dd) => {
+                    const total = d.payroll.reduce((a, r) => a + (r.days[dd] ?? 0), 0);
+                    return <td key={dd} className="p-1 text-center tabular-nums">{total ? hoursText(total) : ''}</td>;
+                  })}
+                  <td className="p-2 text-right tabular-nums">{d.payroll.reduce((a, r) => a + r.days_worked, 0)}</td>
+                  {d.paid_leave ? <td className="p-2 text-right tabular-nums">{d.payroll.reduce((a, r) => a + r.paid_leave_days, 0) || ''}</td> : null}
+                  <td className="p-2 text-right tabular-nums">{hoursText(d.payroll.reduce((a, r) => a + r.total_hours, 0))}</td>
+                  <td className="p-2 text-right tabular-nums">{formatVnd(d.total_salary)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          {d.already_booked ? (
+            <InfoBox tone="info">Đã ghi lương tháng {month} vào sổ sách.</InfoBox>
+          ) : (
+            <Button variant="primary" disabled={book.isPending || !d.total_salary} onClick={() => book.mutate()}>
+              Ghi vào sổ sách
+            </Button>
+          )}
+        </>
       ) : null}
     </div>
   );

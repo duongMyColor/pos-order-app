@@ -8,11 +8,11 @@ import { useState } from 'react';
 import { formatVnd } from '@pos/shared';
 import { Button, EmptyState, Field, Input, toast } from '../../../design-system/components';
 import { api, errorMessage } from '../../../shared/api';
-import { moneyInput, parseMoney, pct0, sel, today, vnDate } from './shared';
+import { moneyInput, parseMoney, pct0, today, vnDate } from './shared';
 import { Card, KV, Stat, Stats } from './ui';
 
 interface TaxResp {
-  settings: { vat: number; pit: number; rate: number; threshold: number; ex_app: boolean; mode: 'all' | 'over' };
+  settings: { vat: number; pit: number; rate: number; threshold: number; ex_app: boolean };
   year: string;
   ytd_revenue: number;
   over_threshold: boolean;
@@ -48,7 +48,7 @@ export function Tax() {
   return (
     <div className="grid grid-cols-12 gap-3.5">
       <Card title="Cài đặt thuế" why="bk-thue" className="col-span-6 max-[900px]:col-span-12">
-        <TaxForm key={`${s.vat}-${s.pit}-${s.threshold}-${s.mode}-${s.ex_app}`} s={s} />
+        <TaxForm key={`${s.vat}-${s.pit}-${s.threshold}-${s.ex_app}`} s={s} />
       </Card>
       <Card title="Doanh thu từ đầu năm so với mốc" className="col-span-6 max-[900px]:col-span-12">
         <Stats>
@@ -81,7 +81,6 @@ function TaxForm({ s }: { s: TaxResp['settings'] }) {
   const done = useSaveInvalidate();
   const [vat, setVat] = useState(pmToStr(s.vat));
   const [pit, setPit] = useState(pmToStr(s.pit));
-  const [mode, setMode] = useState<'all' | 'over'>(s.mode);
   const [thr, setThr] = useState(String(s.threshold));
   const [exApp, setExApp] = useState(s.ex_app);
   const v1 = strToPm(vat);
@@ -92,9 +91,7 @@ function TaxForm({ s }: { s: TaxResp['settings'] }) {
       api('PATCH', '/settings/store', {
         tax_vat: v1,
         tax_pit: v2,
-        // Thuế ước tính (báo cáo nhanh) = GTGT + TNCN, giữ đồng bộ với Sổ sách.
         tax_rate: (v1 ?? 0) + (v2 ?? 0),
-        tax_mode: mode,
         tax_threshold: parseMoney(thr) || 1_000_000_000,
         tax_ex_app: exApp,
       }),
@@ -112,15 +109,7 @@ function TaxForm({ s }: { s: TaxResp['settings'] }) {
           <Input inputMode="decimal" value={pit} onChange={(e) => setPit(e.target.value.replace(/[^\d,.]/g, ''))} />
         </Field>
         <span className="max-[520px]:hidden" />
-        <div className="col-span-2 max-[520px]:col-span-1">
-          <Field label="Tính thuế trên">
-            <select className={sel} value={mode} onChange={(e) => setMode(e.target.value as 'all' | 'over')}>
-              <option value="all">Toàn bộ doanh thu (an toàn, đang dùng)</option>
-              <option value="over">Chỉ phần doanh thu năm vượt mốc miễn thuế</option>
-            </select>
-          </Field>
-        </div>
-        <Field label="Mốc miễn thuế (₫/năm)">
+        <Field label="Ngưỡng miễn thuế (₫/năm)">
           <Input inputMode="numeric" value={moneyInput(thr)} onChange={(e) => setThr(e.target.value)} />
         </Field>
         <label className="col-span-2 flex min-h-[44px] cursor-pointer items-center gap-2.5 max-[520px]:col-span-1 rounded-btn border border-line px-3 py-2">
@@ -133,7 +122,7 @@ function TaxForm({ s }: { s: TaxResp['settings'] }) {
         <Button variant="primary" disabled={!ok || m.isPending} onClick={() => m.mutate()}>Lưu cài đặt thuế</Button>
       </div>
       <span className="text-sm text-muted">
-        Mặc định tính thuế trên toàn bộ doanh thu để không bị thiếu tiền thuế. Khi kế toán xác nhận quán được miễn hoặc được trừ phần nào thì đổi ở đây. Mọi lần sửa đều ghi nhật ký. Tổng hiện tại: {pct0(s.rate)}.
+        Dưới ngưỡng miễn thuế: thuế = 0. Trên ngưỡng: thuế = {pct0(s.rate)} × toàn bộ doanh thu (không tính phần vượt). Mọi lần sửa đều ghi nhật ký.
       </span>
     </>
   );

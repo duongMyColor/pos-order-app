@@ -6,14 +6,14 @@
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { useState, type ReactNode } from 'react';
+import { lazy, Suspense, useState, type ReactNode } from 'react';
 import { formatDateTime, formatVnd, uuidv7 } from '@pos/shared';
 import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Seg, toast } from '../../../design-system/components';
 import { api, errorMessage } from '../../../shared/api';
 import { AssetForm, AssetOff, DeleteEntry, EntryForm, PayDebt, TransferForm, UnlockMonth } from '../books/forms';
 import { FarmRecon } from '../books/farm';
 import { DayGroups, PeriodBar, hhmm, sgn } from '../books/list';
-import { Result } from '../books/result';
+import { Result, type ResultSection } from '../books/result';
 import { Opening, Tax } from '../books/setup';
 import {
   FUND_LABEL,
@@ -34,9 +34,14 @@ import {
   type Period,
 } from '../books/shared';
 import { BkTabs, Big, Card, Det, MoreMenu, ResultBanner, Stat, Stats } from '../books/ui';
+import { SideNav } from '../sections/SideNav';
+import { Panel } from '../sections/Panel';
 import { PhotoButton } from './PhotoField';
 
-type TabKey = 'kq' | 'so' | 'quy' | 'no' | 'khoa' | 'thue' | 'ts' | 'sodu';
+const Payroll = lazy(() => import('./Attendance').then((m) => ({ default: m.Payroll })));
+const CostCards = lazy(() => import('./Settings').then((m) => ({ default: m.CostCards })));
+
+type TabKey = 'kq' | 'so' | 'quy' | 'no' | 'luong' | 'khoa' | 'chiphi' | 'thue' | 'ts' | 'sodu';
 const thLabel = 'px-2 py-2 text-left text-xs font-semibold uppercase tracking-[.04em] text-muted';
 
 // ================================================================ khung
@@ -50,9 +55,9 @@ interface Summary {
   setup: { opening: boolean; fixed_cost: boolean; tax: boolean; assets: boolean };
 }
 /** Thiết lập lần đầu: "Chi phí cố định" nhập ở Quản lý › Cài đặt, các mục khác ở ⚙ Thiết lập của Sổ sách. */
-const SETUP: Array<{ key: keyof Summary['setup']; label: string; tab: TabKey | 'caidat' }> = [
+const SETUP: Array<{ key: keyof Summary['setup']; label: string; tab: TabKey }> = [
   { key: 'opening', label: 'Số dư đầu quỹ', tab: 'sodu' },
-  { key: 'fixed_cost', label: 'Chi phí cố định hằng tháng', tab: 'caidat' },
+  { key: 'fixed_cost', label: 'Chi phí cố định hằng tháng', tab: 'chiphi' },
   { key: 'tax', label: 'Tỷ lệ thuế', tab: 'thue' },
   { key: 'assets', label: 'Tài sản (lò, tủ, xe…)', tab: 'ts' },
 ];
@@ -61,7 +66,7 @@ const SETUP: Array<{ key: keyof Summary['setup']; label: string; tab: TabKey | '
  * `onGuide`: mở trang "Hiểu Sổ sách" — nút "Hướng dẫn đọc sổ" chỉ hiện khi nơi gọi truyền vào.
  * `onGoSettings`: mở Quản lý › Cài đặt (mục "Chi phí cố định hằng tháng" của Thiết lập lần đầu).
  */
-export default function Books({ onGuide, onGoSettings }: { onGuide?: () => void; onGoSettings?: () => void } = {}) {
+export default function Books({ onGuide }: { onGuide?: () => void } = {}) {
   const [tab, setTab] = useState<TabKey>('kq');
   const [p, setP] = useState<Period>(defaultPeriod());
   const [hideSetup, setHideSetup] = useState(() => localStorage.getItem('books.setup.hidden') === '1');
@@ -111,7 +116,7 @@ export default function Books({ onGuide, onGoSettings }: { onGuide?: () => void;
               <button
                 key={x.key}
                 type="button"
-                onClick={() => (x.tab === 'caidat' ? (onGoSettings ? onGoSettings() : toast('Nhập ở Quản lý › Cài đặt › Chi phí cố định hằng tháng')) : go(x.tab))}
+                onClick={() => go(x.tab)}
                 className={clsx('min-h-[36px] rounded-full border bg-surface px-3 py-1.5 text-[13px]', s.setup[x.key] ? 'border-accent text-accent' : 'border-line')}
               >
                 {ck(s.setup[x.key])} {x.label}
@@ -135,24 +140,44 @@ export default function Books({ onGuide, onGoSettings }: { onGuide?: () => void;
             { value: 'so', label: 'Sổ thu chi' },
             { value: 'quy', label: 'Sổ quỹ' },
             { value: 'no', label: 'Công nợ' },
+            { value: 'luong', label: 'Bảng lương' },
             { group: 'Cuối tháng' },
             { value: 'khoa', label: 'Khóa & xuất sổ' },
             { group: '⚙ Thiết lập' },
+            { value: 'chiphi', label: 'Chi phí' },
             { value: 'thue', label: 'Thuế' },
             { value: 'ts', label: 'Tài sản' },
             { value: 'sodu', label: 'Số dư đầu' },
           ]}
         />
       </section>
-      {tab === 'kq' ? <Result p={p} setP={setP} goTax={() => go('thue')} /> : null}
+      {tab === 'kq' ? <ResultWithNav p={p} setP={setP} goTax={() => go('thue')} /> : null}
       {tab === 'so' ? <Ledger p={p} setP={setP} go={go} /> : null}
       {tab === 'quy' ? <Fund p={p} setP={setP} /> : null}
       {tab === 'no' ? <Debts /> : null}
+      {tab === 'luong' ? <Suspense fallback={<EmptyState>Đang tải…</EmptyState>}><Card title="Bảng lương"><Payroll /></Card></Suspense> : null}
       {tab === 'khoa' ? <Locks p={p} setP={setP} /> : null}
+      {tab === 'chiphi' ? <Suspense fallback={<EmptyState>Đang tải…</EmptyState>}><CostCards /></Suspense> : null}
       {tab === 'thue' ? <Tax /> : null}
       {tab === 'ts' ? <Assets setupDone={!!s?.setup.assets} /> : null}
       {tab === 'sodu' ? <Opening /> : null}
     </div>
+  );
+}
+
+const RESULT_SUBS: Array<{ value: ResultSection; label: string }> = [
+  { value: 'lailỗ', label: 'Lãi lỗ' },
+  { value: 'doanhthu', label: 'Doanh thu' },
+  { value: 'chiphi', label: 'Chi phí & NVL' },
+  { value: 'ncc', label: 'Nhà cung cấp' },
+];
+
+function ResultWithNav({ p, setP, goTax }: { p: Period; setP: (p: Period) => void; goTax: () => void }) {
+  const [sub, setSub] = useState<ResultSection>('lailỗ');
+  return (
+    <SideNav value={sub} onChange={setSub} items={RESULT_SUBS}>
+      <Result p={p} setP={setP} goTax={goTax} section={sub} />
+    </SideNav>
   );
 }
 
@@ -241,7 +266,7 @@ function Ledger({ p, setP, go }: { p: Period; setP: (p: Period) => void; go: (k:
                 {l.period && l.period !== l.day.slice(0, 7) ? <Pill tone="new">chi phí tháng {l.period.slice(5, 7)}/{l.period.slice(0, 4)}</Pill> : null}
               </>
             ),
-            sub: [GROUP_SHORT[l.group] ?? l.group_label, l.doc, l.fund !== 'none' ? FUND_LABEL[l.fund] ?? l.fund : '', l.staff].filter(Boolean).join(' · '),
+            sub: [l.bk_ref, GROUP_SHORT[l.group] ?? l.group_label, l.doc, l.fund !== 'none' ? FUND_LABEL[l.fund] ?? l.fund : '', l.staff].filter(Boolean).join(' · '),
             photo: l.photo ? <PhotoButton photoKey={l.photo} title={`Chứng từ: ${l.description}`} /> : null,
             actions: actionsOf(l),
           }))}
@@ -284,6 +309,7 @@ interface FundResp {
   out: number;
   closing: number;
   expected_today: number;
+  warnings: Array<{ level: 'warn' | 'info'; message: string }>;
   lines: Array<{ id: string; day: string; at: string; group: string; group_label: string; direction: 'in' | 'out'; amount: number; description: string; staff: string }>;
   checks: Array<{ id: string; day: string; expected: number; actual: number; diff: number; staff: string; at: string }>;
 }
@@ -336,6 +362,9 @@ function Fund({ p, setP }: { p: Period; setP: (p: Period) => void }) {
           ) : (
             <ResultBanner tone="none">Hôm nay chưa đối chiếu quỹ {fn}.</ResultBanner>
           )}
+          {d.warnings?.map((w, i) => (
+            <InfoBox key={i} tone={w.level === 'warn' ? 'warn' : 'info'}>{w.message}</InfoBox>
+          ))}
         </>
       ) : null}
       <div className="mt-1.5">
@@ -399,6 +428,7 @@ function Fund({ p, setP }: { p: Period; setP: (p: Period) => void }) {
 interface DebtsResp {
   farm: Debt[];
   ingredients: Debt[];
+  aging: Array<{ supplier: string; lt7: number; lt14: number; lt30: number; gt30: number; total: number }>;
   apps: AppDebt[];
   total_owed: number;
   app_owes: number;
@@ -431,6 +461,36 @@ function Debts() {
           <Stat label="App còn nợ quán" value={formatVnd(d.app_owes)} sub={ago == null ? 'Chưa ghi lần app trả nào' : `Lần app trả gần nhất: ${ago ? `${ago} ngày trước` : 'hôm nay'}`} />
         </Stats>
       </Card>
+      {d.aging.length > 0 && (
+        <Card title="Tuổi nợ theo NCC" why="bk-aging">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[600px] text-[14px]">
+              <thead>
+                <tr className="border-b border-line">
+                  <th className={thLabel}>Nhà cung cấp</th>
+                  <th className={clsx(thLabel, 'text-right')}>{'< 7 ngày'}</th>
+                  <th className={clsx(thLabel, 'text-right')}>7–14 ngày</th>
+                  <th className={clsx(thLabel, 'text-right')}>14–30 ngày</th>
+                  <th className={clsx(thLabel, 'text-right')}>{'>30 ngày'}</th>
+                  <th className={clsx(thLabel, 'text-right')}>Tổng</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {d.aging.map((a) => (
+                  <tr key={a.supplier}>
+                    <td className="p-2 font-medium">{a.supplier}</td>
+                    <td className="p-2 text-right">{a.lt7 ? <span className="text-green-600">{formatVnd(a.lt7)}</span> : '—'}</td>
+                    <td className="p-2 text-right">{a.lt14 ? <span className="text-yellow-600">{formatVnd(a.lt14)}</span> : '—'}</td>
+                    <td className="p-2 text-right">{a.lt30 ? <span className="text-orange-600">{formatVnd(a.lt30)}</span> : '—'}</td>
+                    <td className="p-2 text-right">{a.gt30 ? <span className="font-semibold text-red-600">{formatVnd(a.gt30)}</span> : '—'}</td>
+                    <td className="p-2 text-right font-semibold">{formatVnd(a.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
       <FarmRecon />
       <div className="grid grid-cols-12 gap-3.5">
         <Card title="Nợ nguyên liệu, đồ uống" className="col-span-6 max-[900px]:col-span-12">
@@ -523,11 +583,13 @@ interface LocksResp {
   export: { ytd_revenue: number; threshold: number; suggested_forms: string[] };
 }
 /** Mẫu xuất (prototype bkKhoa): nhãn nút "Nên dùng" và "Mẫu khác". */
-const FORM_REC: Record<string, string> = { S1a: 'Sổ doanh thu bán hàng (mẫu S1a-HKD)', S2b: 'Sổ doanh thu bán hàng (mẫu S2b-HKD)', S2c: 'Sổ chi tiết doanh thu, chi phí (mẫu S2c-HKD)' };
+const FORM_REC: Record<string, string> = { S1a: 'Sổ doanh thu bán hàng (mẫu S1a-HKD)', S2b: 'Sổ doanh thu bán hàng (mẫu S2b-HKD)', S2c: 'Sổ chi tiết doanh thu, chi phí (mẫu S2c-HKD)', purchase_list: 'Bảng kê hàng hóa mua vào', asset_book: 'Sổ theo dõi tài sản cố định' };
 const FORMS: Array<{ value: string; label: string }> = [
   { value: 'S1a', label: 'Sổ doanh thu (S1a-HKD, hộ đến 1 tỷ/năm)' },
   { value: 'S2b', label: 'Sổ doanh thu (S2b-HKD)' },
   { value: 'S2c', label: 'Sổ chi tiết doanh thu, chi phí (S2c-HKD)' },
+  { value: 'purchase_list', label: 'Bảng kê hàng hóa mua vào (theo NCC)' },
+  { value: 'asset_book', label: 'Sổ theo dõi tài sản cố định (TT 45/2013)' },
   { value: 'ledger', label: 'Sổ thu chi chi tiết' },
   { value: 'pl', label: 'Kết quả kinh doanh' },
 ];
@@ -628,6 +690,7 @@ function Assets({ setupDone }: { setupDone: boolean }) {
   const q = useQuery({ queryKey: ['books', 'assets'], queryFn: () => api<{ items: Asset[]; monthly_total: number }>('GET', '/reports/books/assets') });
   const [add, setAdd] = useState(false);
   const [off, setOff] = useState<Asset | null>(null);
+  const [dispose, setDispose] = useState<Asset | null>(null);
   const ok = useMut(() => api('POST', '/books/setup/assets-ok', {}), 'Đã xác nhận danh sách tài sản', [['books']]);
   const items = q.data?.items ?? [];
   return (
@@ -672,6 +735,7 @@ function Assets({ setupDone }: { setupDone: boolean }) {
                     <td className="p-2">
                       {a.active ? (
                         <MoreMenu>
+                          <Button size="sm" onClick={() => setDispose(a)}>Thanh lý</Button>
                           <Button size="sm" variant="danger" onClick={() => setOff(a)}>Ngưng dùng</Button>
                         </MoreMenu>
                       ) : null}
@@ -686,6 +750,46 @@ function Assets({ setupDone }: { setupDone: boolean }) {
       ) : null}
       {add ? <AssetForm onClose={() => setAdd(false)} /> : null}
       {off ? <AssetOff asset={off} onClose={() => setOff(null)} /> : null}
+      {dispose ? <DisposeAsset asset={dispose} onClose={() => setDispose(null)} /> : null}
     </Card>
+  );
+}
+
+function DisposeAsset({ asset, onClose }: { asset: Asset; onClose: () => void }) {
+  const [reason, setReason] = useState('');
+  const [salePrice, setSalePrice] = useState('');
+  const [paidWith, setPaidWith] = useState<'cash' | 'bank'>('cash');
+  const sale = parseMoney(salePrice);
+  const gainLoss = sale - asset.remaining_value;
+  const m = useMut(
+    () => api('POST', `/books/assets/${asset.id}/dispose`, { reason: reason.trim(), sale_price: sale, paid_with: paidWith }),
+    `Đã thanh lý ${asset.name}`,
+    [['books']],
+    onClose,
+  );
+  return (
+    <Modal title={`Thanh lý · ${asset.name}`} onClose={onClose} footer={<Button variant="primary" block disabled={!reason.trim() || m.isPending} onClick={() => m.mutate()}>Xác nhận thanh lý</Button>}>
+      <div className="flex flex-col gap-3">
+        <div className="rounded border border-line bg-surface-alt p-2.5 text-sm">
+          <div>Giá mua: {formatVnd(asset.price)} · Đã khấu hao: {formatVnd(asset.price - asset.remaining_value)}</div>
+          <div>Giá trị còn lại: <b>{formatVnd(asset.remaining_value)}</b></div>
+        </div>
+        <Field label="Lý do thanh lý">
+          <Input value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} placeholder="VD: Hỏng không sửa được" />
+        </Field>
+        <Field label="Giá bán thanh lý (₫)" hint="Bỏ trống hoặc 0 = vứt bỏ">
+          <Input inputMode="numeric" value={moneyInput(salePrice)} onChange={(e) => setSalePrice(e.target.value)} placeholder="0" />
+        </Field>
+        {sale > 0 ? (
+          <Field label="Nhận tiền bằng">
+            <Seg value={paidWith} onChange={setPaidWith} options={[{ value: 'cash', label: 'Tiền mặt' }, { value: 'bank', label: 'Ngân hàng' }]} />
+          </Field>
+        ) : null}
+        <div className="text-sm text-muted">
+          {gainLoss > 0 ? `Lãi thanh lý: +${formatVnd(gainLoss)}` : gainLoss < 0 ? `Lỗ thanh lý: −${formatVnd(Math.abs(gainLoss))}` : 'Không lãi/lỗ'}
+          {' — máy tự ghi vào Sổ thu chi.'}
+        </div>
+      </div>
+    </Modal>
   );
 }

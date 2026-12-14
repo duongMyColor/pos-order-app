@@ -67,14 +67,25 @@ stockRoutes.post('/stock/in', requirePerm('stock.in'), idempotent, async (c) => 
     grams = req.grams;
   }
   const t = now();
+  // BQGQ: tính giá bình quân gia quyền liên hoàn khi nhập lò
+  const inputCost = req.unit_cost ?? null;
+  const oldQty = p.qty;
+  const oldCost = p.cost;
+  let newCost = oldCost;
+  if (inputCost !== null) {
+    const totalOld = oldQty * oldCost;
+    const totalNew = grams * inputCost;
+    newCost = oldQty + grams > 0 ? Math.round((totalOld + totalNew) / (oldQty + grams)) : inputCost;
+  }
+  const costChanged = newCost !== oldCost;
   await db.batch([
-    db.insert(s.stockLogs).values({ id: req.id, store_id: storeId, business_date: businessDate(t), product_id: p.id, type: 'in', qty: grams, con: p.per_con ? req.con : null, reason: req.note ?? '', staff_id: me.staff_id, created_at: t, updated_at: t }),
-    db.update(s.finishedProducts).set({ qty: sql`${s.finishedProducts.qty} + ${grams}`, updated_at: t }).where(and(eq(s.finishedProducts.store_id, storeId), eq(s.finishedProducts.id, p.id))),
-    auditStmt(db, { store_id: storeId, type: AuditType.STOCK_IN, at: t, staff: { id: me.staff_id, name: me.staff_name }, amount: null, reason: `${p.name}: +${grams} g${req.con ? ` (${req.con} con)` : ''}` }),
+    db.insert(s.stockLogs).values({ id: req.id, store_id: storeId, business_date: businessDate(t), product_id: p.id, type: 'in', qty: grams, con: p.per_con ? req.con : null, unit_cost: inputCost, reason: req.note ?? '', staff_id: me.staff_id, created_at: t, updated_at: t }),
+    db.update(s.finishedProducts).set({ qty: sql`${s.finishedProducts.qty} + ${grams}`, ...(costChanged ? { cost: newCost } : {}), updated_at: t }).where(and(eq(s.finishedProducts.store_id, storeId), eq(s.finishedProducts.id, p.id))),
+    auditStmt(db, { store_id: storeId, type: AuditType.STOCK_IN, at: t, staff: { id: me.staff_id, name: me.staff_name }, amount: null, reason: `${p.name}: +${grams} g${req.con ? ` (${req.con} con)` : ''}${costChanged ? ` · giá vốn ${oldCost}→${newCost}₫/kg` : ''}` }),
   ]);
   const qty = p.qty + grams;
   c.executionCtx.waitUntil(hub.broadcast(c.env, storeId, [{ type: 'stock.changed', data: { product_id: p.id, qty, off: p.off } }]).catch(() => undefined));
-  return c.json({ product_id: p.id, added: grams, qty }, 201);
+  return c.json({ product_id: p.id, added: grams, qty, cost: newCost }, 201);
 });
 
 // EP-31: báo bỏ/hỏng hoặc NV ăn (QL duyệt: stock.discard lvl3).

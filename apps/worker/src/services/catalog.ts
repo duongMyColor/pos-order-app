@@ -59,7 +59,7 @@ export async function loadCatalog(db: DB, storeId: string): Promise<Catalog> {
         price: u.price,
         sort: u.sort,
         channel_prices: Object.fromEntries(cprices.filter((x) => x.unit_id === u.id).map((x) => [x.source, x.price])),
-        stock: unitStock.filter((x) => x.unit_id === u.id).map((x) => ({ product_id: x.product_id, grams: x.grams })),
+        stock: unitStock.filter((x) => x.unit_id === u.id).map((x) => ({ product_id: x.product_id, grams: x.grams, side_cost: x.side_cost })),
       }))
       .sort((a, b) => a.sort - b.sort),
     option_groups: groups.map((g) => ({ id: g.id, name: g.name, multi: g.multi })),

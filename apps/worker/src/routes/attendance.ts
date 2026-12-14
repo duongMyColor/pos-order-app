@@ -4,14 +4,15 @@
  */
 import { and, asc, eq, gte, isNull, lt, lte, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { businessDate, ErrorCode } from '@pos/shared';
+import { businessDate, ErrorCode, uuidv7 } from '@pos/shared';
 import { z } from 'zod';
 import type { AppEnv } from '../env';
 import { schema } from '../db/client';
 import { body, err, iso, now } from '../lib/http';
-import { denyDisplay, permLevel, requirePerm, requireSession } from '../middleware/auth';
+import { denyDisplay, permLevel, requireBase, requirePerm, requireSession } from '../middleware/auth';
 import { idempotent } from '../middleware/idempotency';
 import { AuditType, auditStmt } from '../services/audit';
+import { assertBookOpen } from '../services/books-lock';
 import { soldIn } from '../services/books-calc';
 
 const s = schema;
@@ -43,13 +44,14 @@ attendanceRoutes.get('/attendance', requirePerm('staff.clock'), async (c) => {
   if (!/^\d{4}-\d{2}$/.test(month)) throw err.bad('Tháng không hợp lệ (YYYY-MM)');
   const from = `${month}-01`;
   const to = `${month}-31`;
-  const [staff, roles, rows, todayRows, open] = await db.batch([
+  const [staff, roles, rows, todayRows, open, todayLeaves] = await db.batch([
     db.select({ id: s.staff.id, name: s.staff.name, role_id: s.staff.role_id, active: s.staff.active, locked: s.staff.locked }).from(s.staff).where(eq(s.staff.store_id, storeId)),
     db.select({ id: s.roles.id, name: s.roles.name }).from(s.roles).where(eq(s.roles.store_id, storeId)),
     db.select().from(s.attendance).where(and(eq(s.attendance.store_id, storeId), gte(s.attendance.day, from), lte(s.attendance.day, to))).orderBy(asc(s.attendance.in_at)),
     db.select().from(s.attendance).where(and(eq(s.attendance.store_id, storeId), eq(s.attendance.day, today))).orderBy(asc(s.attendance.in_at)),
     // "Quên ra ca": lượt chưa ra ca từ ngày trước (đã qua 0h).
     db.select().from(s.attendance).where(and(eq(s.attendance.store_id, storeId), isNull(s.attendance.out_at), lt(s.attendance.day, today))).orderBy(asc(s.attendance.in_at)),
+    db.select().from(s.leaves).where(and(eq(s.leaves.store_id, storeId), eq(s.leaves.day, today), eq(s.leaves.cancelled, false))),
   ]);
   const nameOf = (id: string) => staff.find((x) => x.id === id)?.name ?? id;
 
@@ -107,7 +109,8 @@ attendanceRoutes.get('/attendance', requirePerm('staff.clock'), async (c) => {
       .map((x) => {
         const mine = todayRows.filter((r) => r.staff_id === x.id);
         const openRow = mine.find((r) => !r.out_at) ?? open.find((r) => r.staff_id === x.id);
-        return { id: x.id, name: x.name, role: roleName(x.role_id), working: !!openRow, open_id: openRow?.id ?? null, entries: mine.map(pubRow), sales: salesOf(x.id) };
+        const leave = todayLeaves.find((lv) => lv.staff_id === x.id);
+        return { id: x.id, name: x.name, role: roleName(x.role_id), working: !!openRow, open_id: openRow?.id ?? null, entries: mine.map(pubRow), sales: salesOf(x.id), leave: leave ? { id: leave.id, type: leave.type, reason: leave.reason } : null };
       }),
     forgotten: open.map((r) => ({ ...pubRow(r), name: nameOf(r.staff_id) })),
     sheet,
@@ -184,4 +187,185 @@ attendanceRoutes.patch('/attendance/:id', requirePerm('staff.clock'), async (c) 
     }),
   ]);
   return c.json({ ok: true, entry: pubRow({ ...a, in_at: inAt, out_at: outAt, day: newDay, edited: true, note: req.reason }) });
+});
+
+// EP-70: Ghi nghỉ cho NV — attendance.md v1.2
+const LeaveRequest = z.object({
+  id: z.string().min(1).max(64),
+  staff_id: z.string().min(1).max(64),
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  type: z.enum(['P', 'KP', 'O']),
+  reason: z.string().trim().min(1, 'Phải ghi lý do').max(200),
+});
+const LEAVE_LABEL: Record<string, string> = { P: 'Nghỉ phép', KP: 'Nghỉ không phép', O: 'Nghỉ ốm' };
+
+attendanceRoutes.post('/attendance/leave', requirePerm('staff.clock'), idempotent, async (c) => {
+  const req = await body(c, LeaveRequest);
+  const db = c.get('db');
+  const me = c.get('session');
+  const storeId = c.get('device').store_id;
+  if (req.staff_id === me.staff_id) throw err.forbidden('SELF_CLOCK', 'Không tự ghi nghỉ cho mình');
+  const st = await db.select({ name: s.staff.name, active: s.staff.active, locked: s.staff.locked }).from(s.staff).where(and(eq(s.staff.store_id, storeId), eq(s.staff.id, req.staff_id))).get();
+  if (!st) throw err.notFound('Không tìm thấy nhân viên');
+  if (!st.active || st.locked) throw err.conflict(ErrorCode.CONFLICT, 'Nhân viên đã nghỉ hoặc bị khóa');
+  const t = now();
+  const today = businessDate(t);
+  const yesterday = businessDate(t - DAY);
+  if (req.day !== today && req.day !== yesterday) throw err.forbidden(ErrorCode.FORBIDDEN, 'Chỉ ghi nghỉ được hôm nay hoặc hôm qua');
+  const hasAttendance = await db.select({ id: s.attendance.id }).from(s.attendance).where(and(eq(s.attendance.store_id, storeId), eq(s.attendance.staff_id, req.staff_id), eq(s.attendance.day, req.day))).get();
+  if (hasAttendance) throw err.conflict(ErrorCode.CONFLICT, 'Ngày này đã có chấm công — không thể ghi nghỉ');
+  const hasLeave = await db.select({ id: s.leaves.id }).from(s.leaves).where(and(eq(s.leaves.store_id, storeId), eq(s.leaves.staff_id, req.staff_id), eq(s.leaves.day, req.day), eq(s.leaves.cancelled, false))).get();
+  if (hasLeave) throw err.conflict(ErrorCode.CONFLICT, 'Ngày này đã ghi nghỉ');
+  const row = { id: req.id, store_id: storeId, staff_id: req.staff_id, day: req.day, type: req.type, reason: req.reason, recorded_by: me.staff_id, cancelled: false, created_at: t, updated_at: t };
+  await db.batch([
+    db.insert(s.leaves).values(row),
+    auditStmt(db, { store_id: storeId, type: AuditType.ATTENDANCE_EDIT, at: t, staff: { id: me.staff_id, name: me.staff_name }, reason: `${LEAVE_LABEL[req.type]}: ${st.name} ngày ${req.day} — ${req.reason}` }),
+  ]);
+  return c.json({ ok: true, id: req.id }, 201);
+});
+
+// EP-71: Hủy ghi nghỉ
+attendanceRoutes.delete('/attendance/leave/:id', requirePerm('staff.clock'), async (c) => {
+  const db = c.get('db');
+  const me = c.get('session');
+  const storeId = c.get('device').store_id;
+  const lv = await db.select().from(s.leaves).where(and(eq(s.leaves.store_id, storeId), eq(s.leaves.id, c.req.param('id')))).get();
+  if (!lv) throw err.notFound('Không tìm thấy ngày nghỉ');
+  if (lv.cancelled) throw err.conflict(ErrorCode.CONFLICT, 'Đã hủy rồi');
+  const t = now();
+  const st = await db.select({ name: s.staff.name }).from(s.staff).where(eq(s.staff.id, lv.staff_id)).get();
+  await db.batch([
+    db.update(s.leaves).set({ cancelled: true, updated_at: t }).where(eq(s.leaves.id, lv.id)),
+    auditStmt(db, { store_id: storeId, type: AuditType.ATTENDANCE_EDIT, at: t, staff: { id: me.staff_id, name: me.staff_name }, reason: `Hủy nghỉ: ${st?.name ?? lv.staff_id} ngày ${lv.day}` }),
+  ]);
+  return c.json({ ok: true });
+});
+
+const owner = requireBase('owner');
+
+// EP-68: Bảng lương tháng — tính từ chấm công + nghỉ phép.
+attendanceRoutes.get('/attendance/payroll', owner, async (c) => {
+  const db = c.get('db');
+  const storeId = c.get('device').store_id;
+  const t = now();
+  const today = businessDate(t);
+  const month = c.req.query('month') ?? today.slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(month)) throw err.bad('Tháng không hợp lệ (YYYY-MM)');
+  const from = `${month}-01`;
+  const to = `${month}-31`;
+  const [staffRows, rows, leaveRows, booked, store] = await Promise.all([
+    db.select({ id: s.staff.id, name: s.staff.name, wage_type: s.staff.wage_type, wage_rate: s.staff.wage_rate, active: s.staff.active })
+      .from(s.staff).where(eq(s.staff.store_id, storeId)),
+    db.select().from(s.attendance)
+      .where(and(eq(s.attendance.store_id, storeId), gte(s.attendance.day, from), lte(s.attendance.day, to)))
+      .orderBy(asc(s.attendance.in_at)),
+    db.select().from(s.leaves)
+      .where(and(eq(s.leaves.store_id, storeId), gte(s.leaves.day, from), lte(s.leaves.day, to), eq(s.leaves.cancelled, false))),
+    db.all<{ n: number }>(
+      sql`SELECT count(*) AS n FROM book_entries WHERE store_id = ${storeId} AND "group" = 'luong' AND deleted = 0 AND ref_type = 'payroll' AND ref_id = ${month}`,
+    ),
+    db.select({ paid_leave: s.stores.paid_leave }).from(s.stores).where(eq(s.stores.id, storeId)).get(),
+  ]);
+  const paidLeave = store?.paid_leave ?? false;
+  const payroll = staffRows.filter((st) => st.active).map((st) => {
+    const mine = rows.filter((r) => r.staff_id === st.id);
+    const myLeaves = leaveRows.filter((r) => r.staff_id === st.id);
+    const daysWorked = new Set(mine.map((r) => r.day)).size;
+    const totalMs = mine.filter((r) => r.out_at).reduce((a, r) => a + (r.out_at! - r.in_at), 0);
+    const totalHours = Math.round(totalMs / 1_800_000) / 2;
+    const days: Record<string, number> = {};
+    for (const r of mine.filter((x) => x.out_at)) {
+      const h = Math.round((r.out_at! - r.in_at) / 1_800_000) / 2;
+      days[r.day] = (days[r.day] ?? 0) + h;
+    }
+    const leavesMap: Record<string, { type: string; reason: string; id: string }> = {};
+    for (const lv of myLeaves) leavesMap[lv.day] = { type: lv.type, reason: lv.reason, id: lv.id };
+    const paidLeaveDays = paidLeave ? myLeaves.filter((lv) => lv.type === 'P' || lv.type === 'O').length : 0;
+    let salary: number | null = null;
+    if (st.wage_rate > 0) {
+      switch (st.wage_type) {
+        case 'hourly': salary = Math.round(totalHours * st.wage_rate); break;
+        case 'daily': salary = (daysWorked + paidLeaveDays) * st.wage_rate; break;
+        case 'monthly': salary = st.wage_rate; break;
+      }
+    }
+    return {
+      staff_id: st.id,
+      name: st.name,
+      wage_type: st.wage_type,
+      wage_rate: st.wage_rate,
+      days_worked: daysWorked,
+      total_hours: totalHours,
+      days,
+      leaves: leavesMap,
+      paid_leave_days: paidLeaveDays,
+      salary,
+    };
+  });
+  const totalSalary = payroll.reduce((a, r) => a + (r.salary ?? 0), 0);
+  return c.json({
+    month,
+    payroll,
+    total_salary: totalSalary,
+    already_booked: Number(booked[0]?.n ?? 0) > 0,
+    paid_leave: paidLeave,
+  });
+});
+
+// EP-69: Ghi lương vào sổ sách — tạo dòng sổ chi nhóm `luong`.
+const PayrollBookReq = z.object({ fund: z.enum(['cash', 'bank']) });
+attendanceRoutes.post('/attendance/payroll/book', owner, idempotent, async (c) => {
+  const req = await body(c, PayrollBookReq);
+  const db = c.get('db');
+  const me = c.get('session');
+  const storeId = c.get('device').store_id;
+  const t = now();
+  const today = businessDate(t);
+  const month = c.req.query('month') ?? today.slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(month)) throw err.bad('Tháng không hợp lệ (YYYY-MM)');
+  const dup = await db.all<{ n: number }>(
+    sql`SELECT count(*) AS n FROM book_entries WHERE store_id = ${storeId} AND "group" = 'luong' AND deleted = 0 AND ref_type = 'payroll' AND ref_id = ${month}`,
+  );
+  if (Number(dup[0]?.n ?? 0) > 0) throw err.conflict(ErrorCode.CONFLICT, 'Đã ghi lương tháng này');
+  const from = `${month}-01`;
+  const to = `${month}-31`;
+  const [staffRows, rows, bookLeaves, store] = await Promise.all([
+    db.select({ id: s.staff.id, name: s.staff.name, wage_type: s.staff.wage_type, wage_rate: s.staff.wage_rate, active: s.staff.active })
+      .from(s.staff).where(eq(s.staff.store_id, storeId)),
+    db.select().from(s.attendance)
+      .where(and(eq(s.attendance.store_id, storeId), gte(s.attendance.day, from), lte(s.attendance.day, to))),
+    db.select().from(s.leaves)
+      .where(and(eq(s.leaves.store_id, storeId), gte(s.leaves.day, from), lte(s.leaves.day, to), eq(s.leaves.cancelled, false))),
+    db.select({ paid_leave: s.stores.paid_leave }).from(s.stores).where(eq(s.stores.id, storeId)).get(),
+  ]);
+  const paidLeave = store?.paid_leave ?? false;
+  let totalSalary = 0;
+  let count = 0;
+  for (const st of staffRows.filter((x) => x.active && x.wage_rate > 0)) {
+    const mine = rows.filter((r) => r.staff_id === st.id);
+    const daysWorked = new Set(mine.map((r) => r.day)).size;
+    const totalMs = mine.filter((r) => r.out_at).reduce((a, r) => a + (r.out_at! - r.in_at), 0);
+    const totalHours = Math.round(totalMs / 1_800_000) / 2;
+    const paidLeaveDays = paidLeave ? bookLeaves.filter((lv) => lv.staff_id === st.id && (lv.type === 'P' || lv.type === 'O')).length : 0;
+    let salary = 0;
+    switch (st.wage_type) {
+      case 'hourly': salary = Math.round(totalHours * st.wage_rate); break;
+      case 'daily': salary = (daysWorked + paidLeaveDays) * st.wage_rate; break;
+      case 'monthly': salary = st.wage_rate; break;
+    }
+    if (salary > 0) { totalSalary += salary; count++; }
+  }
+  if (totalSalary === 0) throw err.bad('Không có lương để ghi (kiểm tra cài đặt lương nhân viên)');
+  await assertBookOpen(c, today);
+  const id = uuidv7(t);
+  await db.batch([
+    db.insert(s.bookEntries).values({
+      id, store_id: storeId, day: today, group: 'luong', direction: 'out', fund: req.fund,
+      amount: totalSalary, description: `Lương tháng ${month} — ${count} nhân viên`,
+      source: 'auto_saved', period: month, ref_type: 'payroll', ref_id: month,
+      staff_id: me.staff_id, created_at: t, updated_at: t,
+    }),
+    auditStmt(db, { store_id: storeId, type: AuditType.BOOK_EDIT, at: t, staff: { id: me.staff_id, name: me.staff_name }, amount: totalSalary, reason: `Ghi lương tháng ${month} — ${count} NV`, data: { action: 'payroll_book', month, total: totalSalary, count } }),
+  ]);
+  return c.json({ ok: true, id, amount: totalSalary, count }, 201);
 });

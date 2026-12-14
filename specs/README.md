@@ -61,11 +61,11 @@
 - [features/auth-permissions.md](features/auth-permissions.md) — Đăng nhập PIN, 5 vai trò, phân quyền chi tiết
 - [features/approval-workflow.md](features/approval-workflow.md) — Luồng duyệt: hủy món, hủy HĐ, chi lớn, hàng bỏ
 - [features/audit-log.md](features/audit-log.md) — Nhật ký kiểm soát: không ai xóa, 7 loại sự kiện
-- [features/bookkeeping.md](features/bookkeeping.md) — Sổ sách: lãi lỗ, sổ quỹ, công nợ, thuế, khóa sổ
+- [features/bookkeeping.md](features/bookkeeping.md) — Sổ sách: P&L (giảm trừ DT đúng vị trí), giá vốn BQGQ, food cost %, báo cáo chi NVL hàng ngày, tổng hợp mua hàng NCC, sổ quỹ (hạn mức), công nợ (tuổi nợ), thuế (miễn dưới 1 tỷ), tài sản (thanh lý), khóa sổ, số chứng từ
 - [features/fraud-detection.md](features/fraud-detection.md) — 24 tình huống gian lận, dấu hiệu, cách kiểm tra
 - [features/delivery.md](features/delivery.md) — Giao hàng: Grab/Shopee/điện thoại, phí app, COD
 - [features/preorder.md](features/preorder.md) — Đặt trước: cọc, giờ hẹn, nhắc chuẩn bị
-- [features/attendance.md](features/attendance.md) — Chấm công (bản đơn giản): vào/ra ca, bảng giờ công tháng
+- [features/attendance.md](features/attendance.md) — Chấm công + Bảng lương: vào/ra ca, bảng giờ công, cài đặt lương NV, bảng lương tháng từ chấm công, ghi sổ sách
 
 ### UI / Screens
 - [ui/pos-screen.md](ui/pos-screen.md) — Màn POS: layout, lưới món, giỏ hàng, sidebar bếp
@@ -88,7 +88,7 @@
 | Mốc thưởng | Lần 5: giảm 10%, Lần 10: giảm 15%, Lần 20: tặng cơm |
 | Hạn mức chi NV | 200.000₫/lần, 400.000₫/ngày |
 | Hạn mức chi QL | 2.000.000₫/lần, 5.000.000₫/ngày |
-| Ngưỡng thuế | 1 tỷ/năm (dưới dùng S1a, trên dùng S2b/S2c) |
+| Ngưỡng thuế | 1 tỷ/năm (dưới miễn thuế + dùng S1a, trên nộp 4.5% + dùng S2b/S2c) |
 | Mức lệch két | 20.000₫ (mặc định, Chủ đổi ở Cài đặt › Hạn mức) |
 | Hao hụt bình thường | < 5% |
 | Hao hụt cảnh báo | 5–10% |

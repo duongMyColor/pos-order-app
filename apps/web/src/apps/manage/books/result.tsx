@@ -33,6 +33,7 @@ export interface PLResp {
     meat: Array<{ product_id: string; name: string; amount: number }>;
     ingredients: Array<{ key: string; name: string; amount: number }>;
     waste: { discard: number; meal: number; shrink: number };
+    side_cost: number;
   };
   tax_rate: number;
   cost_check: { by_purchase: number; by_sales: number; diff_permille: number | null; status: 'ok' | 'warn' | 'bad' | 'na'; note: string };
@@ -67,6 +68,7 @@ function cogsRows(b: PLResp['cogs_breakdown']): Array<[string, number]> {
     ...b.meat.map((x): [string, number] => [`${x.name} đã bán`, x.amount]),
     ...ing,
     ...(rest ? [['Nguyên liệu khác', rest] as [string, number]] : []),
+    ['Phụ liệu kèm món', b.side_cost],
     ['Thịt bỏ đi', b.waste.discard],
     ['Nhân viên ăn ca', b.waste.meal],
     ['Hao hụt khi chốt kho', b.waste.shrink],
@@ -131,7 +133,9 @@ function Ln2({ day, revenue, value, neg }: { day: string; revenue: number; value
   );
 }
 
-export function Result({ p, setP, goTax }: { p: Period; setP: (p: Period) => void; goTax: () => void }) {
+export type ResultSection = 'lailỗ' | 'doanhthu' | 'chiphi' | 'ncc';
+
+export function Result({ p, setP, goTax, section }: { p: Period; setP: (p: Period) => void; goTax: () => void; section?: ResultSection }) {
   const [modal, setModal] = useState<{ g: string; label: string } | null>(null);
   const [openCp, setOpenCp] = useState(false);
   const q = useQuery({ queryKey: ['books', 'pl', p], queryFn: () => api<PLResp>('GET', `/reports/books/pl?${qs(p)}`) });
@@ -158,8 +162,21 @@ export function Result({ p, setP, goTax }: { p: Period; setP: (p: Period) => voi
     );
   };
   const r0 = rangeOf(p);
+  const showAll = !section;
+  const showLaiLo = showAll || section === 'lailỗ';
+  const showDT = showAll || section === 'doanhthu';
+  const showCP = showAll || section === 'chiphi';
+  const showNCC = showAll || section === 'ncc';
   return (
     <div className="flex flex-col gap-3.5">
+      {!showLaiLo ? (
+        <>
+          <PeriodBar value={p} onChange={setP} />
+          {q.isLoading ? <EmptyState>Đang tải…</EmptyState> : null}
+          {q.error ? <EmptyState>{errorMessage(q.error)}</EmptyState> : null}
+        </>
+      ) : null}
+      {showLaiLo ? (
       <div className="grid grid-cols-12 gap-3.5">
         <Card title="Kết quả kinh doanh" why="bk-kq" className="col-span-8 max-[900px]:col-span-12">
           <PeriodBar value={p} onChange={setP} />
@@ -207,8 +224,11 @@ export function Result({ p, setP, goTax }: { p: Period; setP: (p: Period) => voi
         </Card>
         <Breakeven d={d} />
       </div>
+      ) : null}
       {d ? (
         <>
+          {showDT ? (
+          <>
           <div className="grid grid-cols-12 gap-3.5">
             <Card title="Doanh thu theo kênh" className="col-span-6 max-[900px]:col-span-12">
               {Object.entries(d.channels)
@@ -242,6 +262,15 @@ export function Result({ p, setP, goTax }: { p: Period; setP: (p: Period) => voi
           </div>
           <Items d={d} />
           {d.days.length ? <Daily d={d} /> : null}
+          </>
+          ) : null}
+          {showCP ? (
+          <>
+          <FoodCost p={p} />
+          <DailyNVL p={p} />
+          </>
+          ) : null}
+          {showNCC ? <SupplierSummary p={p} /> : null}
         </>
       ) : null}
       {modal && d ? (
@@ -461,6 +490,109 @@ function Items({ d }: { d: PLResp }) {
       <span className="text-sm text-muted">
         Ước tính: thịt theo giá vốn mỗi kg × số gram trừ kho khi bán (con, nửa con, lạng). Món không trừ kho thịt (cơm thêm, rau, đồ uống…) hoặc thịt chưa có giá vốn mỗi kg thì chưa tính được, hiện —. Chưa trừ chi phí cố định.
       </span>
+    </Card>
+  );
+}
+
+/** Food cost % — tỷ lệ giá vốn / doanh thu thuần (bookkeeping.md). */
+function FoodCost({ p }: { p: Period }) {
+  const q = useQuery({ queryKey: ['books', 'food-cost', p], queryFn: () => api<{ cogs: number; net_revenue: number; food_cost_permille: number; prev_permille: number; threshold_permille: number; status: string; label: string }>('GET', `/reports/books/food-cost?${qs(p)}`) });
+  const d = q.data;
+  if (!d) return null;
+  const pctStr = (pm: number) => `${(pm / 10).toFixed(1)}%`;
+  const tone = d.status === 'good' ? 'text-accent' : d.status === 'warn' ? 'text-warn' : 'text-danger';
+  return (
+    <Card title="Food cost %" why="bk-fc">
+      <div className="flex items-center gap-4">
+        <span className={clsx('text-2xl font-bold', tone)}>{pctStr(d.food_cost_permille)}</span>
+        <span className={clsx('rounded-full px-3 py-0.5 text-sm font-semibold', d.status === 'good' ? 'bg-accent-soft text-accent' : d.status === 'warn' ? 'bg-warn-soft text-warn' : 'bg-danger-soft text-danger')}>{d.label}</span>
+        <Cmp v={d.food_cost_permille - d.prev_permille} />
+      </div>
+      <p className="mt-2 text-sm text-muted">Giá vốn {formatVnd(d.cogs)} / Doanh thu thuần {formatVnd(d.net_revenue)} = {pctStr(d.food_cost_permille)}. Ngưỡng cảnh báo: {pctStr(d.threshold_permille)}.</p>
+      {d.status !== 'good' ? <InfoBox tone={d.status === 'warn' ? 'warn' : 'danger'}>Food cost {pctStr(d.food_cost_permille)} {d.status === 'warn' ? 'cần xem lại' : 'vượt ngưỡng'} — ngưỡng {pctStr(d.threshold_permille)}. Kiểm tra giá mua, lượng bỏ, hao hụt.</InfoBox> : null}
+    </Card>
+  );
+}
+
+/** Báo cáo chi NVL hàng ngày (bookkeeping.md). */
+function DailyNVL({ p }: { p: Period }) {
+  const q = useQuery({ queryKey: ['books', 'daily-nvl', p], queryFn: () => api<{ rows: Array<{ day: string; raw: number; ingredients: number; operations: number; total_nvl: number; revenue: number; nvl_pct: number }>; total_nvl: number; total_revenue: number; avg_nvl: number; nvl_pct: number; prev_total: number; prev_nvl_pct: number }>('GET', `/reports/books/daily-nvl?${qs(p)}`) });
+  const d = q.data;
+  if (!d || !d.rows.length) return null;
+  const pctStr = (pm: number) => `${(pm / 10).toFixed(1)}%`;
+  const nvlColor = (pm: number) => pm > 600 ? 'text-danger' : pm > 500 ? 'text-warn' : 'text-accent';
+  return (
+    <Card title="Chi NVL hàng ngày">
+      <div className="mb-2 flex items-center gap-4">
+        <Big label="Tổng NVL" value={formatVnd(d.total_nvl)} sub={`TB ${formatVnd(d.avg_nvl)}/ngày`} />
+        <Big label="NVL/DT" value={pctStr(d.nvl_pct)} tone={d.nvl_pct > 600 ? 'dn' : d.nvl_pct > 500 ? 'dn' : 'up'} sub={`Kỳ trước ${pctStr(d.prev_nvl_pct)}`} />
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[600px] text-sm">
+          <thead><tr className="border-b border-line">
+            {['Ngày', 'Mua thịt', 'Mua NL', 'Vận hành', 'Tổng NVL', 'Doanh thu', 'NVL/DT'].map((h) => <th key={h} className={clsx(nvlTh, h === 'Ngày' ? 'text-left' : 'text-right')}>{h}</th>)}
+          </tr></thead>
+          <tbody className="divide-y divide-line">
+            {d.rows.map((r) => (
+              <tr key={r.day}>
+                <td className="p-2">{vnDate(r.day).slice(0, 5)}</td>
+                <td className="p-2 text-right">{formatVnd(r.raw)}</td>
+                <td className="p-2 text-right">{formatVnd(r.ingredients)}</td>
+                <td className="p-2 text-right">{formatVnd(r.operations)}</td>
+                <td className="p-2 text-right font-semibold">{formatVnd(r.total_nvl)}</td>
+                <td className="p-2 text-right">{formatVnd(r.revenue)}</td>
+                <td className={clsx('p-2 text-right font-semibold', nvlColor(r.nvl_pct))}>{pctStr(r.nvl_pct)}</td>
+              </tr>
+            ))}
+            <tr className="border-t-2 border-line font-bold">
+              <td className="p-2">Tổng</td>
+              <td className="p-2 text-right">{formatVnd(d.rows.reduce((a, r) => a + r.raw, 0))}</td>
+              <td className="p-2 text-right">{formatVnd(d.rows.reduce((a, r) => a + r.ingredients, 0))}</td>
+              <td className="p-2 text-right">{formatVnd(d.rows.reduce((a, r) => a + r.operations, 0))}</td>
+              <td className="p-2 text-right">{formatVnd(d.total_nvl)}</td>
+              <td className="p-2 text-right">{formatVnd(d.total_revenue)}</td>
+              <td className={clsx('p-2 text-right', nvlColor(d.nvl_pct))}>{pctStr(d.nvl_pct)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+const nvlTh = 'px-2 py-2 text-xs font-semibold uppercase tracking-[.04em] text-muted';
+
+/** Tổng hợp mua hàng theo NCC (bookkeeping.md). */
+function SupplierSummary({ p }: { p: Period }) {
+  const q = useQuery({ queryKey: ['books', 'suppliers', p], queryFn: () => api<{ rows: Array<{ supplier: string; count: number; total: number; avg_per: number; share: number; prev_total: number; change_pct: number | null }>; grand_total: number }>('GET', `/reports/books/suppliers?${qs(p)}`) });
+  const d = q.data;
+  if (!d || !d.rows.length) return null;
+  return (
+    <Card title="Mua hàng theo NCC">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[550px] text-sm">
+          <thead><tr className="border-b border-line">
+            {['NCC', 'Số lần', 'Tổng tiền', 'TB/lần', '% tổng', 'So kỳ trước'].map((h) => <th key={h} className={clsx(nvlTh, h === 'NCC' ? 'text-left' : 'text-right')}>{h}</th>)}
+          </tr></thead>
+          <tbody className="divide-y divide-line">
+            {d.rows.map((r) => (
+              <tr key={r.supplier}>
+                <td className="p-2 font-semibold">{r.supplier}</td>
+                <td className="p-2 text-right">{r.count}</td>
+                <td className="p-2 text-right font-semibold">{formatVnd(r.total)}</td>
+                <td className="p-2 text-right">{formatVnd(r.avg_per)}</td>
+                <td className="p-2 text-right">{pct0(r.share)}</td>
+                <td className="p-2 text-right">{r.change_pct == null ? '—' : <Cmp v={r.change_pct} />}</td>
+              </tr>
+            ))}
+            <tr className="border-t-2 border-line font-bold">
+              <td className="p-2">Tổng</td>
+              <td className="p-2 text-right">{d.rows.reduce((a, r) => a + r.count, 0)}</td>
+              <td className="p-2 text-right">{formatVnd(d.grand_total)}</td>
+              <td colSpan={3} />
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </Card>
   );
 }

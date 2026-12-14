@@ -65,7 +65,7 @@ const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày dạng YYYY-MM-DD
 /** Nguồn đơn app (delivery.md, DeliveryOrderRequest.source). */
 export const APP_SOURCES = ['GrabFood', 'ShopeeFood'] as const;
 const ChannelPricesInput = z.object({ GrabFood: price.nullable().optional(), ShopeeFood: price.nullable().optional() }).strict();
-const StockConvInput = z.array(z.object({ product_id: id, grams: z.number().int().min(1).max(100_000) })).max(5);
+const StockConvInput = z.array(z.object({ product_id: id, grams: z.number().int().min(1).max(100_000), side_cost: z.number().int().min(0).max(1_000_000).default(0) })).max(5);
 const ORDER_CHANNELS = ['counter', 'dine_in', 'table', 'preorder', 'delivery'] as const;
 
 function ctx(c: Context<AppEnv>) {
@@ -208,7 +208,7 @@ function unitStmts(c: Context<AppEnv>, unitId: string, u: z.infer<typeof UnitInp
     const v = u.channel_prices?.[src];
     if (v != null) out.push(db.insert(s.channelPrices).values({ store_id: storeId, unit_id: unitId, source: src, price: v, created_at: t, updated_at: t }));
   }
-  for (const x of u.stock ?? []) out.push(db.insert(s.unitStock).values({ store_id: storeId, unit_id: unitId, product_id: x.product_id, grams: x.grams, created_at: t, updated_at: t }));
+  for (const x of u.stock ?? []) out.push(db.insert(s.unitStock).values({ store_id: storeId, unit_id: unitId, product_id: x.product_id, grams: x.grams, side_cost: x.side_cost, created_at: t, updated_at: t }));
   return out;
 }
 
@@ -371,7 +371,7 @@ menu.patch('/menu/units/:id', MENU, async (c) => {
     const after = req.stock.map((x) => `${x.product_id}:${x.grams}`).sort().join(',');
     if (before !== after) {
       stmts.push(db.delete(s.unitStock).where(and(eq(s.unitStock.store_id, storeId), eq(s.unitStock.unit_id, unitId))));
-      for (const x of req.stock) stmts.push(db.insert(s.unitStock).values({ store_id: storeId, unit_id: unitId, product_id: x.product_id, grams: x.grams, created_at: t, updated_at: t }));
+      for (const x of req.stock) stmts.push(db.insert(s.unitStock).values({ store_id: storeId, unit_id: unitId, product_id: x.product_id, grams: x.grams, side_cost: x.side_cost, created_at: t, updated_at: t }));
       stmts.push(auditStmt(db, { store_id: storeId, type: AuditType.MENU_EDIT, at: t, staff: who, reason: `${label} · Quy đổi kho: ${before || '—'} → ${after || '—'}`, data: { unit_id: unitId, old: oldStock.map((x) => ({ product_id: x.product_id, grams: x.grams })), new: req.stock } }));
     }
   }
@@ -724,6 +724,8 @@ staffR.get('/staff', SESSION, requireBase('owner', 'manager'), async (c) => {
           has_pin: !!x.pin_hash,
           pin_locked_until: x.pin_locked_until && x.pin_locked_until > now() ? iso(x.pin_locked_until) : null,
           last_login: last ? iso(Number(last)) : null,
+          wage_type: x.wage_type,
+          wage_rate: x.wage_rate,
         };
       }),
     roles: roles.map((r) => ({ id: r.id, name: r.name, base: r.base, login: r.login })),
@@ -753,6 +755,8 @@ const StaffCreate = z.object({
   phone: phoneSchema.nullable().default(null),
   shift: z.string().trim().max(20).nullable().default(null),
   pin: pinSchema.nullable().default(null),
+  wage_type: z.enum(['hourly', 'daily', 'monthly']).default('daily'),
+  wage_rate: z.number().int().min(0).max(100_000_000).default(0),
 });
 
 staffR.post('/staff', SESSION, requirePerm('staff.create'), async (c) => {
@@ -764,7 +768,7 @@ staffR.post('/staff', SESSION, requirePerm('staff.create'), async (c) => {
   const sid = uuidv7(t);
   const pin = req.pin && role.login ? await pinFields(c, req.pin, sid) : { pin_salt: null, pin_hash: null, pin_lookup: null };
   await runBatch(c, [
-    db.insert(s.staff).values({ id: sid, store_id: storeId, name: req.name, role_id: role.id, phone: req.phone, shift: req.shift || null, active: true, locked: false, ...pin, created_at: t, updated_at: t }),
+    db.insert(s.staff).values({ id: sid, store_id: storeId, name: req.name, role_id: role.id, phone: req.phone, shift: req.shift || null, wage_type: req.wage_type, wage_rate: req.wage_rate, active: true, locked: false, ...pin, created_at: t, updated_at: t }),
     auditStmt(db, { store_id: storeId, type: AuditType.STAFF_EDIT, at: t, staff: who, device_id: c.get('device').id, reason: `Tạo tài khoản: ${req.name} (${role.name})` }),
   ]);
   menuChanged(c);
@@ -778,6 +782,8 @@ const StaffPatch = z.object({
   shift: z.string().trim().max(20).nullable().optional(),
   locked: z.boolean().optional(),
   active: z.boolean().optional(),
+  wage_type: z.enum(['hourly', 'daily', 'monthly']).optional(),
+  wage_rate: z.number().int().min(0).max(100_000_000).optional(),
 });
 
 staffR.patch('/staff/:id', SESSION, requirePerm('staff.create'), async (c) => {
@@ -801,6 +807,8 @@ staffR.patch('/staff/:id', SESSION, requirePerm('staff.create'), async (c) => {
   if (req.shift !== undefined && req.shift !== st.shift) changes.push(`ca ${st.shift ?? '—'} → ${req.shift ?? '—'}`);
   if (req.locked !== undefined && req.locked !== st.locked) changes.push(req.locked ? 'KHÓA tài khoản' : 'mở khóa');
   if (req.active !== undefined && req.active !== st.active) changes.push(req.active ? 'đi làm lại' : 'nghỉ việc');
+  if (req.wage_type !== undefined && req.wage_type !== st.wage_type) changes.push(`lương ${st.wage_type} → ${req.wage_type}`);
+  if (req.wage_rate !== undefined && req.wage_rate !== st.wage_rate) changes.push(`đơn giá lương ${st.wage_rate} → ${req.wage_rate}`);
   if (!changes.length) return c.json({ id: st.id, changed: false });
 
   const stmts: Stmt[] = [
@@ -1044,6 +1052,9 @@ const StorePatch = z.object({
   fixed_cost: z.object({ rent: vnd, salary: vnd, util: vnd, other: vnd }),
   /** Cài đặt › Hạn mức: mức lệch két chấp nhận (shift-cashier.md "Mức lệch"). */
   cash_diff_limit: z.number().int().min(0).max(10_000_000),
+  /** Ngưỡng food cost % (phần nghìn, VD 400 = 40%). */
+  food_cost_threshold: z.number().int().min(100).max(800),
+  paid_leave: z.boolean(),
 }).partial();
 
 function parseFixed(j: string) {
@@ -1077,6 +1088,8 @@ function storeOut(st: typeof s.stores.$inferSelect) {
     books_start: st.books_start,
     locked_until: st.locked_until,
     cash_diff_limit: st.cash_diff_limit,
+    food_cost_threshold: st.food_cost_threshold,
+    paid_leave: st.paid_leave,
   };
 }
 
@@ -1118,7 +1131,7 @@ store.patch('/settings/store', OWNER, async (c) => {
   const LABEL: Record<string, string> = {
     name: 'Tên quán', address: 'Địa chỉ', phone: 'SĐT', wifi_note: 'WiFi', zalo_oa_url: 'Zalo OA', bank_bin: 'Ngân hàng', bank_account: 'Số TK', bank_account_name: 'Tên TK',
     milestone_gift_item_id: 'Món tặng mốc 20', tax_rate: 'Thuế ước tính', tax_vat: 'GTGT', tax_pit: 'TNCN', tax_threshold: 'Ngưỡng thuế', tax_ex_app: 'Không tính đơn app', tax_mode: 'Cách tính thuế',
-    app_fee: 'Phí nền tảng', fixed_cost: 'Chi phí cố định', cash_diff_limit: 'Mức lệch két chấp nhận',
+    app_fee: 'Phí nền tảng', fixed_cost: 'Chi phí cố định', cash_diff_limit: 'Mức lệch két chấp nhận', food_cost_threshold: 'Ngưỡng food cost %', paid_leave: 'Nghỉ phép tính công',
   };
   await runBatch(c, [
     db.update(s.stores).set({ ...set, updated_at: t }).where(eq(s.stores.id, storeId)),

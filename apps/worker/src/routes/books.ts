@@ -47,7 +47,7 @@ const today = () => businessDate(now());
 const ctx = (c: Context<AppEnv>) => ({ db: c.get('db'), storeId: c.get('device').store_id, me: c.get('session') });
 const who = (c: Context<AppEnv>) => ({ id: c.get('session').staff_id, name: c.get('session').staff_name });
 
-/** Tên 21 nhóm bút toán (BK_G). */
+/** Tên 23 nhóm bút toán (BK_G). */
 export const GROUP_LABEL: Record<string, string> = {
   ban: 'Bán hàng',
   thukhac: 'Thu khác',
@@ -56,6 +56,7 @@ export const GROUP_LABEL: Record<string, string> = {
   von: 'Góp vốn',
   phiapp: 'Phí app Grab/Shopee',
   hoantien: 'Hoàn tiền khách',
+  giamgia: 'Giảm giá KM + điểm',
   nguyenlieu: 'Nguyên liệu, thịt, hàng hóa',
   vanhanh: 'Vận hành (than, gas, đá…)',
   luong: 'Lương nhân viên',
@@ -66,14 +67,15 @@ export const GROUP_LABEL: Record<string, string> = {
   trano: 'Trả nợ NCC',
   rutvon: 'Rút vốn',
   taisan: 'Mua tài sản',
+  thanhlytaisan: 'Thanh lý tài sản',
   chuyenquy: 'Chuyển quỹ',
   chenhquy: 'Chênh lệch quỹ khi chốt ca',
   boithuong: 'NV bồi thường',
   dieuchinh: 'Điều chỉnh',
 };
 /** Form thêm khoản (bookkeeping.md mục 2). `boithuong` là thu (shift-cashier.md "NV bồi thường"). */
-const MANUAL_IN = ['thukhac', 'von', 'appve', 'boithuong'] as const;
-const MANUAL_OUT = ['luong', 'matbang', 'diennuoc', 'khac', 'vanhanh', 'thue', 'rutvon'] as const;
+const MANUAL_IN = ['thukhac', 'von', 'appve', 'boithuong', 'thanhlytaisan'] as const;
+const MANUAL_OUT = ['luong', 'matbang', 'diennuoc', 'khac', 'vanhanh', 'thue', 'rutvon', 'thanhlytaisan'] as const;
 const PERIOD_GROUPS = ['luong', 'matbang', 'diennuoc'];
 const FUND_LABEL: Record<string, string> = { cash: 'Tiền mặt', bank: 'Ngân hàng', app: 'Trên app', none: 'Không ảnh hưởng quỹ' };
 
@@ -97,6 +99,8 @@ function plRows(cur: PL, prev: PL, taxRate: number) {
   // Ghi chú ngắn cạnh dòng chi phí cố định: thực chi / phân bổ (tháng chưa ghi thực chi thì máy tạm phân bổ theo ngày).
   const est = (k: string) => [cur.actual.includes(k) ? 'thực chi' : '', cur.estimated.includes(k) ? 'phân bổ' : ''].filter(Boolean).join(' + ') || undefined;
   add('revenue', 'Doanh thu bán hàng', (p) => p.revenue);
+  add('giamgia', 'Giảm giá KM + điểm', (p) => p.giamgia, 'minus');
+  add('hoantien', 'Hoàn tiền khách', (p) => p.hoantien, 'minus');
   add('app_fee', 'Phí app Grab, Shopee', (p) => p.app_fee, 'minus');
   add('other_income', 'Thu khác', (p) => p.other_income);
   add('adj_in', 'Điều chỉnh (thu)', (p) => p.adj_in);
@@ -112,7 +116,7 @@ function plRows(cur: PL, prev: PL, taxRate: number) {
   add('fund_diff', 'Thừa/thiếu quỹ khi chốt ca', (p) => p.opex.fund_diff, 'minus');
   add('adj_out', 'Điều chỉnh (chi)', (p) => p.opex.adj_out, 'minus');
   add('profit_before_tax', 'Lãi trước thuế', (p) => p.profit_before_tax, 'total');
-  add('tax', `Thuế ước tính ${pctLabel(taxRate)}`, (p) => p.tax, 'minus');
+  add('tax', cur.exempt ? 'Thuế ước tính (Miễn thuế — DT < 1 tỷ)' : `Thuế ước tính ${pctLabel(taxRate)}`, (p) => p.tax, 'minus');
   add('profit_after_tax', 'Lãi sau thuế', (p) => p.profit_after_tax, 'total');
   return rows;
 }
@@ -274,6 +278,93 @@ bookRoutes.get('/reports/books/pl', owner, async (c) => {
   });
 });
 
+// ================================================================ 1b. Food cost % + Báo cáo chi NVL + Tổng hợp NCC
+bookRoutes.get('/reports/books/food-cost', owner, async (c) => {
+  const { db, storeId } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const p = periodOf(c);
+  const pp = previousPeriod(p);
+  const threshold = await db.all<{ v: number }>(sql`SELECT food_cost_threshold AS v FROM stores WHERE id = ${storeId}`);
+  const thresholdPm = Number(threshold[0]?.v ?? 400);
+  const [cur, prev] = await Promise.all([computePL(db, st, p.from, p.to), computePL(db, st, pp.from, pp.to)]);
+  const pctCur = cur.net_revenue > 0 ? Math.round((cur.cogs * 1000) / cur.net_revenue) : 0;
+  const pctPrev = prev.net_revenue > 0 ? Math.round((prev.cogs * 1000) / prev.net_revenue) : 0;
+  const status = pctCur <= thresholdPm ? 'good' : pctCur <= thresholdPm + 100 ? 'warn' : 'bad';
+  return c.json({
+    period: p,
+    cogs: cur.cogs,
+    net_revenue: cur.net_revenue,
+    food_cost_permille: pctCur,
+    prev_permille: pctPrev,
+    threshold_permille: thresholdPm,
+    status,
+    label: status === 'good' ? 'Tốt' : status === 'warn' ? 'Cần xem lại' : 'Vượt ngưỡng!',
+  });
+});
+
+bookRoutes.get('/reports/books/daily-nvl', owner, async (c) => {
+  const { db, storeId } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const p = periodOf(c);
+  const pp = previousPeriod(p);
+  const [rawByDay, ingByDay, opexByDay, revByDay, prevRaw, prevIng, prevOpex, prevRev] = await Promise.all([
+    db.all<{ day: string; total: number }>(sql`SELECT business_date AS day, coalesce(sum(amount), 0) AS total FROM raw_buys WHERE store_id = ${storeId} AND business_date BETWEEN ${p.from} AND ${p.to} AND void = 0 GROUP BY 1`),
+    db.all<{ day: string; total: number }>(sql`SELECT business_date AS day, coalesce(sum(total), 0) AS total FROM ingredient_purchases WHERE store_id = ${storeId} AND business_date BETWEEN ${p.from} AND ${p.to} AND void = 0 GROUP BY 1`),
+    db.all<{ day: string; total: number }>(sql`SELECT business_date AS day, coalesce(sum(amount), 0) AS total FROM expenses WHERE store_id = ${storeId} AND business_date BETWEEN ${p.from} AND ${p.to} AND status IN ('done', 'approved') AND voided_at IS NULL AND category IN ('than', 'da') GROUP BY 1`),
+    db.all<{ day: string; total: number }>(sql`SELECT ${REVDAY} AS day, coalesce(sum(o.total), 0) AS total FROM orders o WHERE ${soldIn(storeId, p.from, p.to)} GROUP BY 1`),
+    db.all<{ total: number }>(sql`SELECT coalesce(sum(amount), 0) AS total FROM raw_buys WHERE store_id = ${storeId} AND business_date BETWEEN ${pp.from} AND ${pp.to} AND void = 0`),
+    db.all<{ total: number }>(sql`SELECT coalesce(sum(total), 0) AS total FROM ingredient_purchases WHERE store_id = ${storeId} AND business_date BETWEEN ${pp.from} AND ${pp.to} AND void = 0`),
+    db.all<{ total: number }>(sql`SELECT coalesce(sum(amount), 0) AS total FROM expenses WHERE store_id = ${storeId} AND business_date BETWEEN ${pp.from} AND ${pp.to} AND status IN ('done', 'approved') AND voided_at IS NULL AND category IN ('than', 'da')`),
+    db.all<{ total: number }>(sql`SELECT coalesce(sum(o.total), 0) AS total FROM orders o WHERE ${soldIn(storeId, pp.from, pp.to)}`),
+  ]);
+  const allDays = new Set([...rawByDay.map((r) => r.day), ...ingByDay.map((r) => r.day), ...opexByDay.map((r) => r.day), ...revByDay.map((r) => r.day)]);
+  const rows = [...allDays].sort().map((day) => {
+    const raw = Number(rawByDay.find((r) => r.day === day)?.total ?? 0);
+    const ing = Number(ingByDay.find((r) => r.day === day)?.total ?? 0);
+    const opex = Number(opexByDay.find((r) => r.day === day)?.total ?? 0);
+    const totalNvl = raw + ing + opex;
+    const rev = Number(revByDay.find((r) => r.day === day)?.total ?? 0);
+    return { day, raw, ingredients: ing, operations: opex, total_nvl: totalNvl, revenue: rev, nvl_pct: rev > 0 ? Math.round((totalNvl * 1000) / rev) : 0 };
+  });
+  const totalNvl = rows.reduce((a, r) => a + r.total_nvl, 0);
+  const totalRev = rows.reduce((a, r) => a + r.revenue, 0);
+  const prevTotal = Number(prevRaw[0]?.total ?? 0) + Number(prevIng[0]?.total ?? 0) + Number(prevOpex[0]?.total ?? 0);
+  return c.json({
+    period: p, rows, total_nvl: totalNvl, total_revenue: totalRev,
+    avg_nvl: rows.length ? Math.round(totalNvl / rows.length) : 0,
+    nvl_pct: totalRev > 0 ? Math.round((totalNvl * 1000) / totalRev) : 0,
+    prev_total: prevTotal, prev_revenue: Number(prevRev[0]?.total ?? 0),
+    prev_nvl_pct: Number(prevRev[0]?.total ?? 0) > 0 ? Math.round((prevTotal * 1000) / Number(prevRev[0]?.total ?? 0)) : 0,
+  });
+});
+
+bookRoutes.get('/reports/books/suppliers', owner, async (c) => {
+  const { db, storeId } = ctx(c);
+  const st = await loadStore(db, storeId);
+  const p = periodOf(c);
+  const pp = previousPeriod(p);
+  const [rawRows, ingRows, prevRawRows, prevIngRows] = await Promise.all([
+    db.all<{ supplier: string; count: number; total: number }>(sql`SELECT supplier, count(*) AS count, coalesce(sum(amount), 0) AS total FROM raw_buys WHERE store_id = ${storeId} AND business_date BETWEEN ${p.from} AND ${p.to} AND void = 0 GROUP BY supplier`),
+    db.all<{ supplier: string; count: number; total: number }>(sql`SELECT supplier, count(DISTINCT batch_id) AS count, coalesce(sum(total), 0) AS total FROM ingredient_purchases WHERE store_id = ${storeId} AND business_date BETWEEN ${p.from} AND ${p.to} AND void = 0 GROUP BY supplier`),
+    db.all<{ supplier: string; total: number }>(sql`SELECT supplier, coalesce(sum(amount), 0) AS total FROM raw_buys WHERE store_id = ${storeId} AND business_date BETWEEN ${pp.from} AND ${pp.to} AND void = 0 GROUP BY supplier`),
+    db.all<{ supplier: string; total: number }>(sql`SELECT supplier, coalesce(sum(total), 0) AS total FROM ingredient_purchases WHERE store_id = ${storeId} AND business_date BETWEEN ${pp.from} AND ${pp.to} AND void = 0 GROUP BY supplier`),
+  ]);
+  const suppliers = new Map<string, { count: number; total: number }>();
+  for (const r of rawRows) { const v = suppliers.get(r.supplier) ?? { count: 0, total: 0 }; v.count += Number(r.count); v.total += Number(r.total); suppliers.set(r.supplier, v); }
+  for (const r of ingRows) { const v = suppliers.get(r.supplier) ?? { count: 0, total: 0 }; v.count += Number(r.count); v.total += Number(r.total); suppliers.set(r.supplier, v); }
+  const prevMap = new Map<string, number>();
+  for (const r of prevRawRows) prevMap.set(r.supplier, (prevMap.get(r.supplier) ?? 0) + Number(r.total));
+  for (const r of prevIngRows) prevMap.set(r.supplier, (prevMap.get(r.supplier) ?? 0) + Number(r.total));
+  const grandTotal = [...suppliers.values()].reduce((a, v) => a + v.total, 0);
+  const rows = [...suppliers.entries()]
+    .map(([supplier, v]) => {
+      const prevTotal = prevMap.get(supplier) ?? 0;
+      return { supplier, count: v.count, total: v.total, avg_per: v.count > 0 ? Math.round(v.total / v.count) : 0, share: grandTotal > 0 ? Math.round((v.total * 1000) / grandTotal) : 0, prev_total: prevTotal, change_pct: prevTotal > 0 ? Math.round(((v.total - prevTotal) * 1000) / prevTotal) : null };
+    })
+    .sort((a, b) => b.total - a.total);
+  return c.json({ period: p, rows, grand_total: grandTotal });
+});
+
 // ================================================================ 2. Sổ thu chi
 bookRoutes.get('/reports/books/ledger', owner, async (c) => {
   const { db, storeId } = ctx(c);
@@ -302,17 +393,42 @@ bookRoutes.get('/reports/books/ledger', owner, async (c) => {
   return c.json({
     period: p,
     totals: { count: live.length, in: tin, out: tout, net: tin - tout },
-    items: filtered.map((l) => pubLine(l, names, lk.isLocked(l.day), compSet)),
+    items: (() => {
+      const refs = assignBkRefs(lines);
+      return filtered.map((l) => pubLine(l, names, lk.isLocked(l.day), compSet, refs.get(l.id)));
+    })(),
     truncated: lines.length >= 3000,
   });
 });
 
-function pubLine(l: BookLine, names: Map<string, string>, locked: boolean, comps?: Set<string>) {
+/** Sinh số chứng từ: THU/CHI/CQ/DC-YYYYMMDD-NNN. Gán trước khi gọi pubLine. */
+function bkRefPrefix(l: BookLine): string {
+  if (l.grp === 'chuyenquy') return 'CQ';
+  if (l.grp === 'dieuchinh' || l.src === 'adj') return 'DC';
+  return l.dir === 'in' ? 'THU' : 'CHI';
+}
+function assignBkRefs(lines: BookLine[]): Map<string, string> {
+  const refs = new Map<string, string>();
+  const counters = new Map<string, number>();
+  const sorted = [...lines].sort((a, b) => a.day === b.day ? Number(a.at) - Number(b.at) : a.day < b.day ? -1 : 1);
+  for (const l of sorted) {
+    const prefix = bkRefPrefix(l);
+    const dayStr = l.day.replace(/-/g, '');
+    const key = `${prefix}-${dayStr}`;
+    const n = (counters.get(key) ?? 0) + 1;
+    counters.set(key, n);
+    refs.set(l.id, `${key}-${String(n).padStart(3, '0')}`);
+  }
+  return refs;
+}
+
+function pubLine(l: BookLine, names: Map<string, string>, locked: boolean, comps?: Set<string>, bkRef?: string) {
   const stored = l.src !== 'auto';
   // Thiếu quỹ khi chốt ca → Chủ bấm "NV bồi thường" (shift-cashier.md "Bồi thường"); mỗi ca chỉ 1 lần.
   const shortShift = l.grp === 'chenhquy' && l.dir === 'out' && l.ref_type === 'shift' && l.ref_id ? l.ref_id : null;
   return {
     id: l.id,
+    bk_ref: bkRef ?? null,
     day: l.day,
     at: iso(Number(l.at)),
     group: l.grp,
@@ -473,6 +589,7 @@ bookRoutes.post('/books/transfers', owner, idempotent, async (c) => {
   const req = await body(c, TransferReq);
   const { db, storeId, me } = ctx(c);
   if (req.day > today()) throw err.rule(ErrorCode.VALIDATION, 'Không ghi ngày tương lai');
+  if (req.amount > 5_000_000 && me.base !== 'owner') throw err.forbidden(ErrorCode.FORBIDDEN, 'Chuyển quỹ > 5.000.000₫ cần Chủ xác nhận');
   await assertBookOpen(c, req.day);
   const to = req.from === 'cash' ? 'bank' : 'cash';
   const desc = req.description?.trim() || `Chuyển ${FUND_LABEL[req.from]} → ${FUND_LABEL[to]}`;
@@ -504,6 +621,11 @@ bookRoutes.get('/reports/books/fund', owner, async (c) => {
   const mine = lines.filter((l) => l.fund === fund && !l.deleted);
   const tin = mine.filter((l) => l.dir === 'in').reduce((a, l) => a + l.amount, 0);
   const tout = mine.filter((l) => l.dir === 'out').reduce((a, l) => a + l.amount, 0);
+  const cashWarnings: Array<{ level: 'warn' | 'info'; message: string }> = [];
+  if (fund === 'cash') {
+    if (nowBal.cash < 500_000) cashWarnings.push({ level: 'warn', message: 'Két sắp hết tiền lẻ' });
+    if (nowBal.cash > 5_000_000) cashWarnings.push({ level: 'info', message: 'Nên nộp ngân hàng' });
+  }
   return c.json({
     fund,
     period: p,
@@ -512,6 +634,7 @@ bookRoutes.get('/reports/books/fund', owner, async (c) => {
     out: tout,
     closing: close[fund],
     expected_today: nowBal[fund],
+    warnings: cashWarnings,
     lines: mine.map((l) => ({ id: l.id, day: l.day, at: iso(Number(l.at)), group: l.grp, group_label: GROUP_LABEL[l.grp] ?? l.grp, direction: l.dir, amount: l.amount, description: l.descr, staff: l.staff_id ? names.get(l.staff_id) ?? '' : '' })),
     checks: checks.map((x) => ({ id: x.id, day: x.day, expected: x.expected, actual: x.actual, diff: x.diff, staff: names.get(x.staff_id) ?? '', at: iso(x.created_at) })),
   });
@@ -547,6 +670,23 @@ bookRoutes.get('/reports/books/debts', owner, async (c) => {
     db.all<{ day: string | null }>(sql`SELECT max(day) AS day FROM book_entries WHERE store_id = ${storeId} AND "group" = 'appve' AND deleted = 0`),
   ]);
   const rn = new Map(rawNames.map((r) => [r.id, r.name]));
+  const d = today();
+  const allDebts = [
+    ...raw.map((r) => ({ supplier: r.supplier, day: r.business_date, amount: r.amount })),
+    ...ing.map((r) => ({ supplier: r.supplier, day: r.day, amount: Number(r.total) })),
+  ];
+  const agingBySupplier = new Map<string, { lt7: number; lt14: number; lt30: number; gt30: number; total: number }>();
+  for (const debt of allDebts) {
+    const age = Math.floor((Date.parse(`${d}T00:00:00Z`) - Date.parse(`${debt.day}T00:00:00Z`)) / 86_400_000);
+    const row = agingBySupplier.get(debt.supplier) ?? { lt7: 0, lt14: 0, lt30: 0, gt30: 0, total: 0 };
+    if (age < 7) row.lt7 += debt.amount;
+    else if (age < 14) row.lt14 += debt.amount;
+    else if (age < 30) row.lt30 += debt.amount;
+    else row.gt30 += debt.amount;
+    row.total += debt.amount;
+    agingBySupplier.set(debt.supplier, row);
+  }
+  const aging = [...agingBySupplier.entries()].map(([supplier, v]) => ({ supplier, ...v })).sort((a, b) => b.total - a.total);
   return c.json({
     farm: raw.map((r) => ({
       kind: 'raw',
@@ -560,10 +700,10 @@ bookRoutes.get('/reports/books/debts', owner, async (c) => {
       flagged: Boolean(r.flag) && !r.farm_checked,
     })),
     ingredients: ing.map((r) => ({ kind: 'ingredient', id: r.batch_id, day: r.day, supplier: r.supplier, item: `${r.lines} mặt hàng`, amount: Number(r.total), staff: names.get(r.staff_id) ?? '', photo: r.photo, flagged: false })),
+    aging,
     apps: app,
     total_owed: raw.reduce((a, r) => a + r.amount, 0) + ing.reduce((a, r) => a + Number(r.total), 0),
     app_owes: app.reduce((a, x) => a + Math.max(0, x.outstanding), 0),
-    /** Ngày gần nhất ghi "App trả tiền về" (null = chưa ghi lần nào). */
     last_app_paid: lastApp[0]?.day ?? null,
   });
 });
@@ -697,12 +837,12 @@ bookRoutes.get('/reports/books/tax', owner, async (c) => {
   let ytd = 0;
   const months = rows.map((r) => {
     const taxRev = Number(r.total) - (st.tax_ex_app ? Number(r.app) : 0);
-    const before = ytd;
     ytd += taxRev;
-    const taxable = st.tax_mode === 'over' ? Math.max(0, ytd - st.tax_threshold) - Math.max(0, before - st.tax_threshold) : taxRev;
-    return { month: r.m, revenue: Number(r.total), app_revenue: Number(r.app), taxable, tax: Math.round((taxable * rate) / 1000) };
+    return { month: r.m, revenue: Number(r.total), app_revenue: Number(r.app), taxable: taxRev, tax: Math.round((taxRev * rate) / 1000) };
   });
-  const over = ytd > st.tax_threshold;
+  // Dưới ngưỡng miễn thuế → tất cả tháng thuế = 0
+  const over = ytd >= st.tax_threshold;
+  if (!over) for (const m of months) { m.taxable = 0; m.tax = 0; }
   // Dự báo cả năm = doanh thu bình quân/ngày (từ ngày có số liệu đầu tiên trong năm) × số ngày còn lại tính từ ngày đó đến hết năm.
   const y0 = `${year}-01-01`;
   const yEnd = `${year}-12-31`;
@@ -716,11 +856,12 @@ bookRoutes.get('/reports/books/tax', owner, async (c) => {
     avg_per_day: avgDay,
     forecast,
     forecast_over: forecast > st.tax_threshold,
-    settings: { vat: st.tax_vat, pit: st.tax_pit, rate, threshold: st.tax_threshold, ex_app: st.tax_ex_app, mode: st.tax_mode },
+    settings: { vat: st.tax_vat, pit: st.tax_pit, rate, threshold: st.tax_threshold, ex_app: st.tax_ex_app },
     year,
     ytd_revenue: ytd,
     over_threshold: over,
-    suggested_forms: over ? ['S2b', 'S2c'] : ['S1a'],
+    exempt: !over,
+    suggested_forms: over ? ['S2b', 'S2c', 'purchase_list', 'asset_book'] : ['S1a'],
     months,
     total_tax: months.reduce((a, m) => a + m.tax, 0),
   });
@@ -800,8 +941,42 @@ bookRoutes.get('/reports/books/export', owner, async (c) => {
     const [cur, prev] = await Promise.all([computePL(db, st, p.from, p.to), computePL(db, st, pp.from, pp.to)]);
     rows = [...head('KẾT QUẢ KINH DOANH'), ['Chỉ tiêu', 'Kỳ này', 'Kỳ trước', '% thay đổi']];
     for (const r of plRows(cur, prev, st.tax_vat + st.tax_pit)) rows.push([r.label, r.value, r.prev, r.pct == null ? '' : `${(r.pct / 10).toFixed(1)}%`]);
+  } else if (form === 'purchase_list') {
+    const [ingRows, rawRows] = await Promise.all([
+      db.all<{ day: string; name: string; qty: number; unit: string; unit_price: number; total: number; supplier: string }>(
+        sql`SELECT ip.business_date AS day, i.name, ip.qty, i.unit, ip.unit_price, ip.total, ip.supplier
+            FROM ingredient_purchases ip LEFT JOIN ingredients i ON i.store_id = ip.store_id AND i.id = ip.ingredient_id
+            WHERE ip.store_id = ${storeId} AND ip.business_date BETWEEN ${p.from} AND ${p.to} AND ip.void = 0 ORDER BY ip.supplier, ip.business_date`,
+      ),
+      db.all<{ day: string; name: string; con: number; amount: number; supplier: string }>(
+        sql`SELECT rb.business_date AS day, rm.name, rb.con, rb.amount, rb.supplier
+            FROM raw_buys rb LEFT JOIN raw_meats rm ON rm.store_id = rb.store_id AND rm.id = rb.raw_id
+            WHERE rb.store_id = ${storeId} AND rb.business_date BETWEEN ${p.from} AND ${p.to} AND rb.void = 0 ORDER BY rb.supplier, rb.business_date`,
+      ),
+    ]);
+    rows = [...head('BẢNG KÊ HÀNG HÓA, DỊCH VỤ MUA VÀO'), ['Ngày', 'Nhà cung cấp', 'Tên hàng', 'SL', 'ĐVT', 'Đơn giá', 'Thành tiền']];
+    for (const r of rawRows) rows.push([vnDate(r.day), r.supplier, r.name ?? '', r.con, 'con', r.con > 0 ? Math.round(r.amount / r.con) : 0, r.amount]);
+    for (const r of ingRows) rows.push([vnDate(r.day), r.supplier, r.name ?? '', r.qty, r.unit ?? '', r.unit_price, r.total]);
+    const total = rawRows.reduce((a, r) => a + r.amount, 0) + ingRows.reduce((a, r) => a + r.total, 0);
+    rows.push(['', '', '', '', '', 'Tổng cộng', total]);
+  } else if (form === 'asset_book') {
+    const assetRows = await db.all<{ name: string; price: number; months: number; bought_on: string; active: number }>(
+      sql`SELECT name, price, months, bought_on, active FROM assets WHERE store_id = ${storeId} ORDER BY bought_on`,
+    );
+    rows = [...head('SỔ THEO DÕI TÀI SẢN CỐ ĐỊNH (Theo TT 45/2013)'), ['STT', 'Tên tài sản', 'Ngày mua', 'Nguyên giá', 'Thời gian sử dụng (tháng)', 'KH/tháng', 'Đã KH (tháng)', 'Giá trị còn lại', 'Trạng thái']];
+    let i = 0;
+    for (const a of assetRows) {
+      i++;
+      const perMonth = Math.round(a.price / a.months);
+      const boughtMonth = a.bought_on.slice(0, 7);
+      const nowMonth = today().slice(0, 7);
+      const elapsed = Math.max(0, (Number(nowMonth.slice(0, 4)) - Number(boughtMonth.slice(0, 4))) * 12 + (Number(nowMonth.slice(5, 7)) - Number(boughtMonth.slice(5, 7))));
+      const usedMonths = Math.min(elapsed, a.months);
+      const remaining = Math.max(0, a.price - perMonth * usedMonths);
+      rows.push([i, a.name, vnDate(a.bought_on), a.price, a.months, perMonth, usedMonths, remaining, a.active ? 'Đang dùng' : 'Đã thanh lý']);
+    }
   } else {
-    throw err.bad('Mẫu không hợp lệ (S1a, S2b, S2c, ledger, pl)');
+    throw err.bad('Mẫu không hợp lệ (S1a, S2b, S2c, ledger, pl, purchase_list, asset_book)');
   }
   const name = `${form}_${p.from}_${p.to}.csv`;
   return new Response(csv(rows), {
@@ -880,6 +1055,52 @@ bookRoutes.post('/books/assets/:id/deactivate', owner, async (c) => {
   return c.json({ ok: true });
 });
 
+// Thanh lý tài sản: bán hoặc vứt bỏ → ghi lãi/lỗ thanh lý vào Sổ thu chi.
+const DisposeReq = z.object({
+  reason: z.string().trim().min(1).max(200),
+  sale_price: z.number().int().min(0).max(10_000_000_000),
+  paid_with: z.enum(['bank', 'cash']),
+});
+bookRoutes.post('/books/assets/:id/dispose', owner, async (c) => {
+  const req = await body(c, DisposeReq);
+  const { db, storeId, me } = ctx(c);
+  const a = await db.select().from(s.assets).where(and(eq(s.assets.id, c.req.param('id')), eq(s.assets.store_id, storeId))).get();
+  if (!a) throw err.notFound('Không tìm thấy tài sản');
+  if (!a.active) throw err.conflict(ErrorCode.CONFLICT, 'Tài sản đã ngưng sử dụng');
+  const t = now();
+  const d = businessDate(t);
+  const m = d.slice(0, 7);
+  const start = a.bought_on.slice(0, 7);
+  const monthsUsed = Math.max(0, (Number(m.slice(0, 4)) - Number(start.slice(0, 4))) * 12 + (Number(m.slice(5, 7)) - Number(start.slice(5, 7))));
+  const depreciated = Math.min(a.price, Math.round((a.price / a.months) * Math.min(monthsUsed, a.months)));
+  const remainingValue = a.price - depreciated;
+  const gainLoss = req.sale_price - remainingValue;
+  await assertBookOpen(c, d);
+  const stmts: any[] = [
+    db.update(s.assets).set({ active: false, updated_at: t }).where(eq(s.assets.id, a.id)),
+    auditStmt(db, { store_id: storeId, type: AuditType.BOOK_EDIT, at: t, staff: who(c), amount: req.sale_price, reason: req.reason, data: { action: 'asset_dispose', id: a.id, name: a.name, sale_price: req.sale_price, remaining_value: remainingValue, gain_loss: gainLoss } }),
+  ];
+  if (gainLoss !== 0) {
+    stmts.push(db.insert(s.bookEntries).values({
+      id: uuidv7(t), store_id: storeId, day: d, group: 'thanhlytaisan',
+      direction: gainLoss > 0 ? 'in' : 'out',
+      fund: req.sale_price > 0 ? req.paid_with : 'none',
+      amount: Math.abs(gainLoss),
+      description: `Thanh lý: ${a.name} — ${req.reason}`,
+      source: 'auto_saved', ref_type: 'asset', ref_id: a.id, staff_id: me.staff_id, created_at: t, updated_at: t,
+    }));
+  } else if (req.sale_price > 0) {
+    stmts.push(db.insert(s.bookEntries).values({
+      id: uuidv7(t), store_id: storeId, day: d, group: 'thanhlytaisan',
+      direction: 'in', fund: req.paid_with, amount: req.sale_price,
+      description: `Thanh lý: ${a.name} — ${req.reason}`,
+      source: 'auto_saved', ref_type: 'asset', ref_id: a.id, staff_id: me.staff_id, created_at: t, updated_at: t,
+    }));
+  }
+  await db.batch(stmts as [any, ...any[]]);
+  return c.json({ ok: true, remaining_value: remainingValue, gain_loss: gainLoss });
+});
+
 // "✓ Danh sách đã đủ": Chủ xác nhận không còn tài sản nào cần khai (mục Thiết lập lần đầu). Chỉ ghi nhật ký.
 bookRoutes.post('/books/setup/assets-ok', owner, async (c) => {
   const { db, storeId } = ctx(c);
@@ -955,7 +1176,7 @@ bookRoutes.get('/reports/books/locks', owner, async (c) => {
       id: r.id, kind: r.kind, period: r.period, snapshot: JSON.parse(r.snapshot), locked_by: names.get(r.locked_by) ?? r.locked_by, locked_at: iso(r.locked_at),
       unlocked_by: r.unlocked_by ? names.get(r.unlocked_by) ?? r.unlocked_by : null, unlocked_at: r.unlocked_at ? iso(r.unlocked_at) : null, unlock_reason: r.unlock_reason,
     })),
-    export: { ytd_revenue: ytd, threshold: st.tax_threshold, suggested_forms: ytd > st.tax_threshold ? ['S2b', 'S2c'] : ['S1a'] },
+    export: { ytd_revenue: ytd, threshold: st.tax_threshold, suggested_forms: ytd > st.tax_threshold ? ['S2b', 'S2c', 'purchase_list', 'asset_book'] : ['S1a'] },
   });
 });
 

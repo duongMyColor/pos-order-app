@@ -311,6 +311,7 @@ function StockForm({ kind, product, pick, products, onClose, onDone }: { kind: '
   const p = products.find((x) => x.id === pid) ?? product;
   const [con, setCon] = useState('');
   const [kg, setKg] = useState('');
+  const [unitCost, setUnitCost] = useState('');
   const [type, setType] = useState<'out' | 'meal'>('out');
   const [reason, setReason] = useState('');
   const grams = kgToGrams(kg);
@@ -318,7 +319,8 @@ function StockForm({ kind, product, pick, products, onClose, onDone }: { kind: '
     mutationFn: async () => {
       const id = uuidv7();
       if (kind === 'in') {
-        return api('POST', '/stock/in', { id, product_id: p.id, con: p.per_con ? Number(con) : null, grams: p.per_con ? null : grams }, { idempotencyKey: id });
+        const cost = unitCost.trim() ? Number(unitCost.replace(/\D/g, '')) : null;
+        return api('POST', '/stock/in', { id, product_id: p.id, con: p.per_con ? Number(con) : null, grams: p.per_con ? null : grams, unit_cost: cost && cost > 0 ? cost : null }, { idempotencyKey: id });
       }
       return withApproval(`${type === 'meal' ? 'NV ăn' : 'Bỏ/hỏng'} ${p.name} ${formatWeight(grams)}: ${reason}`, (token) =>
         api('POST', '/stock/discard', { id, product_id: p.id, grams, kind: type, reason }, { idempotencyKey: id, approverToken: token }),
@@ -357,6 +359,11 @@ function StockForm({ kind, product, pick, products, onClose, onDone }: { kind: '
             <Input num inputMode="decimal" autoFocus value={kg} onChange={(e) => setKg(e.target.value.replace(/[^\d.,]/g, ''))} placeholder="VD: 3,5" />
           </Field>
         )}
+        {kind === 'in' ? (
+          <Field label="Giá nhập/kg (₫)" hint="Bỏ trống = giữ giá vốn hiện tại">
+            <Input num inputMode="numeric" value={unitCost} onChange={(e) => setUnitCost(e.target.value.replace(/\D/g, ''))} placeholder={p.cost ? `Hiện tại: ${formatVnd(p.cost)}/kg` : 'VD: 120000'} />
+          </Field>
+        ) : null}
         {kind === 'discard' ? (
           <>
             <Field label="Loại">

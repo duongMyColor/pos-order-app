@@ -4,8 +4,18 @@
  */
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
 import { Button, Chip, CountBadge, Toasts } from '../../design-system/components';
+
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  componentDidCatch(error: Error, info: ErrorInfo) { console.error('ErrorBoundary caught:', error, info); }
+  render() {
+    if (this.state.error) return <div className="p-8 text-center"><h2 className="text-danger font-bold">Lỗi render</h2><pre className="mt-2 text-left text-sm whitespace-pre-wrap bg-surface-2 p-4 rounded">{this.state.error.message}{'\n'}{this.state.error.stack}</pre><button className="mt-4 rounded bg-accent px-4 py-2 text-accent-fg" onClick={() => this.setState({ error: null })}>Thử lại</button></div>;
+    return this.props.children;
+  }
+}
 import { api, onAuthEvents, setAuth } from '../../shared/api';
 import { delMeta, getMeta, setMeta } from '../../shared/db';
 import { PinOnlyLoginScreen } from '../../shared/screens';
@@ -210,17 +220,20 @@ function Shell() {
             ))}
           </nav>
           <p className="-mt-1 mb-0 text-sm text-muted">{ROLE_NOTE[session.staff.base] ?? ''}</p>
+          <ErrorBoundary>
           <Suspense fallback={<div className="p-8 text-center text-muted">Đang tải…</div>}>
             {sec === 'tong-quan' ? <Overview go={goSec} /> : null}
             {sec === 'tien' ? <MoneySection /> : null}
             {sec === 'kho' ? <StockSection /> : null}
             {sec === 'caidat' ? <ConfigSection /> : null}
           </Suspense>
+          </ErrorBoundary>
         </main>
       ) : (
         <main className="px-4 pb-10 pt-4">
+          <ErrorBoundary>
           <Suspense fallback={<div className="p-8 text-center text-muted">Đang tải…</div>}>
-            {view === 'so-sach' && isOwner ? <Books onGuide={() => (setView('so-sach-hd'), window.scrollTo({ top: 0 }))} onGoSettings={() => goSec('caidat')} /> : null}
+            {view === 'so-sach' && isOwner ? <Books onGuide={() => (setView('so-sach-hd'), window.scrollTo({ top: 0 }))} /> : null}
             {view !== 'so-sach' ? (
               <DocsPage
                 page={view}
@@ -231,6 +244,7 @@ function Shell() {
               />
             ) : null}
           </Suspense>
+          </ErrorBoundary>
         </main>
       )}
       <ApproveModal />

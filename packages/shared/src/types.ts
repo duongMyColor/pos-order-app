@@ -28,7 +28,7 @@ export interface MenuUnit {
   /** Giá riêng theo nguồn đơn (ChannelPrice): {"GrabFood": 360000}. */
   channel_prices: Record<string, number>;
   /** Trừ kho: danh sách thành phẩm + gram cho 1 đơn vị (Cơm thập cẩm trừ 2 loại). */
-  stock: Array<{ product_id: string; grams: number }>;
+  stock: Array<{ product_id: string; grams: number; side_cost: number }>;
 }
 
 export interface MenuItem {

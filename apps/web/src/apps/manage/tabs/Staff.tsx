@@ -28,6 +28,8 @@ interface StaffRow {
   has_pin: boolean;
   pin_locked_until: string | null;
   last_login: string | null;
+  wage_type: 'hourly' | 'daily' | 'monthly';
+  wage_rate: number;
 }
 interface RoleLite {
   id: string;
@@ -166,11 +168,13 @@ function StaffForm({ row, roles, onClose }: { row: StaffRow | null; roles: RoleL
   const [shift, setShift] = useState(row?.shift ?? '');
   const [pin, setPin] = useState('');
   const [active, setActive] = useState(row?.active ?? true);
+  const [wageType, setWageType] = useState<'hourly' | 'daily' | 'monthly'>(row?.wage_type ?? 'daily');
+  const [wageRate, setWageRate] = useState<number | null>(row?.wage_rate ?? 0);
   const role = roles.find((r) => r.id === roleId);
   const allowed = roles.filter((r) => isOwner || (r.base !== 'owner' && r.base !== 'manager'));
   const m = useMutation({
     mutationFn: () => {
-      const b = { name: name.trim(), role_id: roleId, phone: phone || null, shift: shift || null };
+      const b = { name: name.trim(), role_id: roleId, phone: phone || null, shift: shift || null, wage_type: wageType, wage_rate: wageRate ?? 0 };
       return row ? api('PATCH', `/staff/${row.id}`, { ...b, active }) : api('POST', '/staff', { ...b, pin: role?.login ? pin : null });
     },
     onSuccess: () => (toast(row ? 'Đã lưu' : 'Đã tạo tài khoản'), void qc.invalidateQueries({ queryKey: ['staff'] }), onClose()),
@@ -200,6 +204,12 @@ function StaffForm({ row, roles, onClose }: { row: StaffRow | null; roles: RoleL
         </Field>
         <Field label="Ca làm">
           <Seg value={shift} onChange={setShift} options={[{ value: '', label: '—' }, ...SHIFTS.map((x) => ({ value: x, label: x }))]} />
+        </Field>
+        <Field label="Loại lương" hint="Dùng để tính bảng lương từ chấm công">
+          <Seg value={wageType} onChange={(v) => setWageType(v as typeof wageType)} options={[{ value: 'hourly', label: 'Theo giờ' }, { value: 'daily', label: 'Theo ngày' }, { value: 'monthly', label: 'Theo tháng' }]} />
+        </Field>
+        <Field label={wageType === 'hourly' ? 'Đơn giá / giờ' : wageType === 'daily' ? 'Đơn giá / ngày' : 'Lương tháng'}>
+          <MoneyInput value={wageRate} onChange={setWageRate} />
         </Field>
         {!row && role?.login ? (
           <Field label="PIN 5 số" hint="Không dùng 5 số giống nhau hoặc dãy liên tiếp (12345)">

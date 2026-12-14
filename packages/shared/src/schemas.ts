@@ -177,6 +177,8 @@ export const StockInRequest = z.object({
   con: z.number().int().min(1).max(500).nullable(),
   /** Heo/sườn: nhập gram trên cân. */
   grams: z.number().int().min(1).max(500_000).nullable(),
+  /** Giá nhập/kg (VND) — BQGQ. Nếu không nhập, dùng giá vốn hiện tại. */
+  unit_cost: z.number().int().min(0).max(10_000_000).nullable().optional(),
   note: z.string().max(200).optional(),
 });
 

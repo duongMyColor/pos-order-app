@@ -109,6 +109,7 @@ export interface Line {
   can_edit: boolean;
   can_delete: boolean;
   can_adjust: boolean;
+  bk_ref: string | null;
   photo: string | null;
   ref_type: string | null;
   shift_id: string | null;
