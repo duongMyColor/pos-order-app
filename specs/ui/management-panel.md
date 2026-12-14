@@ -1,6 +1,6 @@
 # Màn hình quản lý (Management Panel)
 
-> Status: Draft | Version: 0.4 | Cập nhật: 13/12/2026 | Priority: P1 | Depends on: features/shift-cashier.md, features/bookkeeping.md, features/fraud-detection.md
+> Status: Draft | Version: 0.5 | Cập nhật: 14/12/2026 | Priority: P1 | Depends on: features/shift-cashier.md, features/bookkeeping.md, features/fraud-detection.md
 > Giao diện chi tiết: [design-system/13-components-management.md](../design-system/13-components-management.md). Bố cục lấy theo prototype "Quán Quay POS" (tab Quản lý).
 
 ## Truy cập
@@ -85,9 +85,9 @@ Thanh tab con (Seg gọn, không giãn hết chiều ngang) trên đầu:
 
 | Tab con | Nội dung |
 |---------|----------|
-| **Dòng thịt hôm nay** | Các thẻ xếp dọc: **Dòng thịt hôm nay** — mỗi thành phẩm 1 hàng ô Mua sống → Vào lò → Đã bán → Bỏ · NV ăn → Còn lại (gà/vịt: con + kg; heo/sườn: kg), [+ Nhập lò] [+ Nhập thịt sống]; **Thành phẩm đang bán** — bảng Mặt hàng (ngưỡng báo sắp hết) · Còn lại · Trạng thái · Nhập hôm nay · Đã bán · Bỏ · NV ăn · Hết hàng lúc · [+ Nhập lò] [Ghi bỏ / hỏng] [Lịch sử]; **Gợi ý quay ngày mai** (nửa chiều ngang; mỗi món "≈ X · {Thứ} tuần trước bán Y · ghi chú"); **Thịt sống** ([raw-meat.md](../features/raw-meat.md)) tách thành các thẻ: đối chiếu với nhập lò (ô đếm tủ ngay trong bảng), phiếu mua hôm nay, đối chiếu với trại & trả tiền (Chủ), đối chiếu các ngày |
-| **Chốt kho cuối ngày** | Chốt kho (cân thực tế), Hao hụt 7 ngày |
-| **Nguyên liệu** | [ingredients.md](../features/ingredients.md): tồn kho, phiếu nhập, kiểm kê, nợ NCC. Số đỏ = số nguyên liệu cần mua |
+| **Dòng thịt hôm nay** | Các thẻ xếp dọc: **Dòng thịt hôm nay** — mỗi thành phẩm 1 hàng ô Mua sống → Vào lò → Đã bán → Bỏ · NV ăn → Còn lại (gà/vịt: con + kg; heo/sườn: kg), [+ Nhập lò] [+ Nhập thịt sống]; **Thành phẩm đang bán** — bảng Mặt hàng (ngưỡng báo sắp hết) · Còn lại · Trạng thái · Nhập hôm nay · Đã bán · Bỏ · NV ăn · Hết hàng lúc · [+ Nhập lò] [Ghi bỏ / hỏng] [Lịch sử]; **Gợi ý quay ngày mai** (nửa chiều ngang; mỗi món "≈ X · {Thứ} tuần trước bán Y · ghi chú"); **Thịt sống** ([raw-meat.md](../features/raw-meat.md)) gồm: dải 4 số tóm tắt; **Bảng thịt sống theo ngày** (ma trận ngày × Mua vào / Vào lò / Chết-hỏng / Phải còn / Đếm được / Lệch cho từng loại, kỳ 7 ngày / Tháng; bấm ô Mua vào xem và hủy phiếu ngày đó; đếm tủ gõ ở ô hôm nay); **Công nợ trại** (Chủ — ma trận trại × ngày + [Đối chiếu & trả] mở hộp thoại) |
+| **Chốt kho cuối ngày** | Chốt kho (cân thực tế), **Hao hụt theo ngày** (ma trận mặt hàng × ngày, kỳ 7 / 30 ngày, cột TB, ô tô nền theo mức — [inventory.md](../features/inventory.md)) |
+| **Nguyên liệu** | [ingredients.md](../features/ingredients.md): tồn kho (kỳ Tuần / Tháng: ma trận nguyên liệu × ngày, ô = nhập / kiểm kê, hàng Tiền nhập), phiếu nhập, kiểm kê, nợ NCC. Số đỏ = số nguyên liệu cần mua |
 | **Lịch sử kho** | Lịch sử phiếu kho, lọc theo loại |
 | **Danh mục & ngưỡng** | Kg mỗi con, ngưỡng sắp hết, giữ qua đêm, giá vốn/kg (chỉ Chủ). [+ Thêm mặt hàng] (Chủ), [Sửa] (Chủ / QL — QL không đổi giá vốn, số g/con, ngưng bán), [Ngưng] / [Bán lại] (Chủ) |
 
@@ -117,6 +117,7 @@ Theo [bookkeeping.md](../features/bookkeeping.md). Đầu trang: 5 ô tóm tắt
 | Version | Ngày | Nội dung |
 |---------|------|----------|
 | 0.1 | 12/12/2026 | Bản đầu: 11 mục chip ngang |
+| 0.5 | 14/12/2026 | Chủ dự án duyệt đổi bố cục Kho sang dạng ma trận như Bảng lương: Thịt sống — dải tóm tắt + Bảng thịt sống theo ngày (gộp phiếu mua và đối chiếu các ngày) + Công nợ trại (đối chiếu & trả trong hộp thoại); Hao hụt theo ngày kỳ 7 / 30 ngày; Nguyên liệu kỳ Tuần / Tháng thành ma trận theo ngày |
 | 0.4 | 13/12/2026 | Chủ dự án duyệt làm giống prototype: Tổng quan Chủ — Đã xử lý mở form Kết quả + ghi chú, lưu server, danh sách Đã xử lý + Mở lại, thẻ tự động; Tổng quan QL thêm việc cần làm; Tiền & Két — so đơn app và mua thử lưu server, QL chốt ca ngay trong thẻ Biên bản, nhãn Sổ chi; Kho — cột Hết hàng lúc, thêm/sửa/ngưng mặt hàng; Cài đặt — Doanh thu theo NV ở Chấm công, giải thích từng quyền + bảng so sánh mọi vai trò, Thuế/Số dư đầu chuyển sang Sổ sách, Xóa món, thẻ Hạn mức (mức lệch két chấp nhận); Sổ sách — nhóm tab Hằng ngày / Cuối tháng / Thiết lập |
 | 0.3 | 13/12/2026 | Chủ dự án duyệt làm giống prototype từng mục: nút "❓ Phần này để làm gì?"; Tiền & Két tách Biên bản các ca và Sổ chi hôm nay thành thẻ riêng, Mua thử bí mật ngay trong thẻ, Chờ duyệt dạng dòng gọn; Kho › Dòng thịt hôm nay dạng dòng chảy + bảng Thành phẩm, Thịt sống tách thẻ, Gợi ý quay chuyển khỏi Danh mục; Bật / tắt món chuyển sang Cài đặt › Menu & giá; Cài đặt dạng bảng |
 | 0.2 | 13/12/2026 | Chủ dự án duyệt làm giống prototype: appbar có tab Quản lý · Sổ sách · Tài liệu; Quản lý gom còn 4 mục Tổng quan · Tiền & Két · Kho · Cài đặt; Tổng quan Chủ thêm thẻ Khẩn cấp / Nên xem, Chốt ngày, Việc kiểm tra của chủ, Lãi lỗ hôm nay; dashboard Gian lận chuyển vào Tổng quan (thu gọn), tab Gian lận thành trang tài liệu |

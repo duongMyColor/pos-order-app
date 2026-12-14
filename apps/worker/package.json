@@ -16,6 +16,7 @@
     "cf:deploy": "dotenv -e ../../.env -- wrangler deploy",
     "cf:deploy:staging": "dotenv -e ../../.env -- wrangler deploy --env staging",
     "db:gen-seed": "tsx scripts/gen-seed.ts",
+    "db:seed:rich": "tsx scripts/gen-seed-rich.ts && wrangler d1 execute pos-db --local --file=seed/seed-rich.sql",
     "pair:code": "tsx scripts/pairing-code.ts",
     "db:demo": "tsx scripts/demo-data.ts"
   },

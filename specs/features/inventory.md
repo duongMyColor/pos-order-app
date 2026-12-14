@@ -78,7 +78,7 @@ Hao hụt = (Máy tính còn - Cân thực) / Tổng nhập trong ngày × 100%
 | > 10% | Có vấn đề (thất thoát, cần kiểm tra) |
 | 0% nhiều ngày | Đáng ngờ: có thể cân khống |
 
-**Bảng hao hụt 7 ngày:** Hiện trend hao hụt từng mặt hàng qua 7 ngày. Ô đỏ / vàng = cần xem.
+**Bảng hao hụt theo ngày:** ma trận như Bảng lương — mỗi mặt hàng 1 hàng, mỗi ngày chốt kho 1 cột (cột tên giữ cố định khi cuộn ngang), cột **TB** (hao hụt trung bình kỳ). Kỳ **7 ngày** (mặc định) / **30 ngày**. Ô tô nền theo mức: vàng 5–10%, đỏ > 10%; 0% từ 3 ngày liền trở lên → viền xám "đáng ngờ". Rê chuột / chạm ô → Máy · Cân · Nhập · ghi chú.
 
 ## Gợi ý quay ngày mai
 

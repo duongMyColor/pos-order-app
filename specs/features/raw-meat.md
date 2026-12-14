@@ -71,9 +71,28 @@ Phải còn = Mua vào − Vào lò − Chết/hỏng
 - Quản lý ghi thừa → đếm tủ thiếu con
 - Lỗi gõ → hủy phiếu, tạo mới
 
-## Bảng đối chiếu các ngày
+## Bảng thịt sống theo ngày (đối chiếu các ngày)
 
-| Ngày | Loại | Mua | Vào lò | Phải còn | Đếm được | Chênh lệch | Người đếm |
-|------|------|-----|--------|----------|----------|------------|-----------|
+Dạng ma trận như Bảng lương: **ngày là cột**, cột tên giữ cố định khi cuộn ngang, có cột **Cộng**. Kỳ: **7 ngày** (mặc định) / **Tháng** (chọn tháng).
+
+Mỗi loại (Vịt sống, Gà sống) là 1 khối 6 dòng:
+
+| Dòng | Ý nghĩa |
+|------|---------|
+| Mua vào | Tổng số con các phiếu mua trong ngày (không tính phiếu đã hủy) |
+| Vào lò | Số con nhập lò trong ngày |
+| Chết / hỏng | Số con ghi chết/hỏng |
+| Phải còn | Đầu ngày + Mua vào − Vào lò − Chết/hỏng |
+| Đếm được | Số đếm tủ cuối ngày; rê chuột / chạm → người đếm + giờ đếm |
+| Lệch | Đếm được − Phải còn (âm = thiếu con) |
+
+- Ô **Lệch** âm (thiếu con) nền đỏ; ngày chưa đếm để trống. Phiếu mua có lệch hóa đơn trại → dấu ⚠ ở ô Mua vào; có phiếu trả tiền két → dấu •. Ngày "1 người làm cả 2 đầu" → pill đỏ trên tiêu đề cột ngày đó.
+- **Bấm ô Mua vào** của 1 ngày → hộp thoại liệt kê các phiếu mua hôm đó: giờ · trại · số con · tiền · trả bằng · người ghi · ảnh phiếu giao · [Hủy phiếu] (phiếu chưa đối chiếu, chưa trả).
+- **Đếm tủ hôm nay** gõ thẳng ở ô "Đếm được" của cột hôm nay → [Lưu số đếm tủ].
+- Trên bảng: dải 4 số tóm tắt — Trong tủ lúc này (từng loại) · Mua trong kỳ (con · tiền) · Đang nợ trại · Số ngày thiếu con trong kỳ.
 
 Ngày nào thiếu con → máy báo chủ ở Tổng quan (khẩn cấp).
+
+## Công nợ trại (Chủ)
+
+Ma trận **trại × ngày** (kỳ như bảng trên): ô = số con của các phiếu ghi nợ chưa đối chiếu ngày đó (⚠ nếu lệch hóa đơn trại), cột **Đang nợ** (tiền), nút [Đối chiếu & trả] ở cuối hàng → mở hộp thoại theo đúng quy trình "Đối chiếu với trại & Trả tiền" ở trên (tick phiếu, nhập số con + số tiền hóa đơn trại, trả bằng chuyển khoản / tiền két).

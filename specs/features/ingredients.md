@@ -64,6 +64,7 @@ Chủ dự án chốt 12/12/2026: bản này **không** tự trừ nguyên liệ
 **Cột hiện trên bảng nguyên liệu:**
 - Đầu kỳ | + Nhập vào | ± Kiểm kê | = Cuối kỳ | Đủ dùng (ngày)
 - "Đủ dùng (ngày)" = Cuối kỳ ÷ lượng dùng trung bình/ngày, lượng dùng tính từ chênh lệch giữa các lần kiểm kê
+- Kỳ **Tuần / Tháng**: bảng thành ma trận như Bảng lương — giữa Đầu kỳ và Cuối kỳ có 1 cột cho mỗi ngày: ô ghi lượng nhập (+, xanh) và lượng kiểm kê điều chỉnh (±, đỏ nếu hụt); hàng cuối **Tiền nhập** từng ngày. Cột tên giữ cố định khi cuộn ngang. Kỳ **Ngày** giữ bảng gọn như trên.
 
 ## Cảnh báo
 

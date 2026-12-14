@@ -1,19 +1,21 @@
 /**
- * Thịt sống (features/raw-meat.md, ui/management-panel.md "Kho › Dòng thịt hôm nay › Thịt sống"):
- * các thẻ xếp dọc như prototype: Đối chiếu với nhập lò (đếm tủ ngay trong bảng) · Phiếu mua hôm nay ·
- * Đối chiếu với trại, trả tiền (Chủ) · Đối chiếu các ngày.
+ * Thịt sống (features/raw-meat.md, ui/management-panel.md v0.5 "Kho › Dòng thịt hôm nay › Thịt sống"):
+ * dạng ma trận như Bảng lương — dải 4 số tóm tắt · Bảng thịt sống theo ngày (ngày × Mua vào / Vào lò /
+ * Chết-hỏng / Phải còn / Đếm được / Lệch; bấm ô Mua vào xem & hủy phiếu; đếm tủ ở ô hôm nay) ·
+ * Công nợ trại (Chủ — trại × ngày, [Đối chiếu & trả] mở hộp thoại).
  * API: EP-34 /raw-meat/* (quyền stock.raw; đối chiếu trại chỉ Chủ).
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { formatClock, formatVnd, uuidv7 } from '@pos/shared';
 import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Seg, toast } from '../../../design-system/components';
 import { api, errorMessage } from '../../../shared/api';
 import { Panel } from '../sections/Panel';
-import { dm, Foot, Table, Td, Th } from '../sections/stock/table';
+import { DayTh, daysBetween, dm, Foot, PeriodPicker, periodRange, Table, Td, Th, type MatrixPeriod } from '../sections/stock/table';
 import { useManage } from '../session';
 import { PhotoButton, PhotoField } from './PhotoField';
+import { KpiCard } from './ui';
 
 interface RawType {
   id: string;
@@ -59,11 +61,20 @@ interface HistoryRow {
   counted: number | null;
   diff: number | null;
   counted_by: string | null;
+  counted_at: string | null;
   same_hands: boolean;
+}
+interface HistoryResp {
+  items: HistoryRow[];
+  alerts: Array<{ day: string; raw_id: string; staff_name: string | null }>;
 }
 
 const PAY_LABEL: Record<Buy['payment'], string> = { debt: 'Ghi nợ', cash: 'Tiền két', bank: 'Chuyển khoản' };
 const digits = (v: string) => v.replace(/\D/g, '');
+/** "Vịt sống" → "Vịt" cho ô tóm tắt. */
+const short = (name: string) => name.replace(/\s*sống$/i, '');
+/** Phiếu còn hủy được: chưa hủy, chưa đối chiếu trại, chưa trả nợ. */
+const canVoid = (b: Buy) => !b.void && !b.farm_checked && !(b.payment === 'debt' && b.paid);
 
 /** Tổng quan thịt sống hôm nay (dùng chung với "Dòng thịt hôm nay"). */
 export const useRawOverview = (enabled = true) =>
@@ -80,44 +91,69 @@ export default function RawMeat() {
   const owner = useManage((s) => s.session?.staff.base === 'owner');
   const q = useRawOverview();
   const [modal, setModal] = useState<'buy' | 'loss' | null>(null);
+  const [period, setPeriod] = useState<MatrixPeriod>({ kind: 'days', n: 7 });
   if (q.isLoading) return <EmptyState>Đang tải…</EmptyState>;
   if (!q.data) return <EmptyState>{q.error ? errorMessage(q.error) : 'Không tải được thịt sống'}</EmptyState>;
   const d = q.data;
+  const { from, to } = periodRange(period, d.day);
   return (
     <>
-      <Panel
-        title="Thịt sống — đối chiếu với nhập lò"
-        why={[
-          'Đối chiếu vịt, gà sống mua vào với số đã đưa vào lò, để biết con nào “biến mất”.',
-          'Sáng mua 10 con vịt, cả ngày nhập lò 9 con → tủ phải còn 1 con. Tối đếm tủ không còn con nào → mất 1 con.',
-        ]}
-        note="Mua vào − đưa vào lò − chết/hỏng = số con sống phải còn trong tủ. Cuối ngày đếm tủ: thiếu con là có con bị bán ngoài máy hoặc khai nhập lò thiếu."
-        action={
-          <div className="flex flex-wrap gap-2">
-            <Button variant="primary" onClick={() => setModal('buy')}>+ Nhập thịt sống</Button>
-            <Button onClick={() => setModal('loss')}>Ghi chết / hỏng</Button>
-          </div>
-        }
-      >
-        <Reconcile d={d} />
-      </Panel>
-      <Buys debtTotal={d.debt_total} />
-      {owner ? <Farm /> : null}
-      <History />
+      <RawMatrix d={d} from={from} to={to} period={period} onPeriod={setPeriod} onModal={setModal} />
+      {owner ? <FarmDebt from={from} to={to} today={d.day} /> : null}
       {modal ? <RawModal kind={modal} d={d} onClose={() => setModal(null)} /> : null}
     </>
   );
 }
 
-/** Bảng đối chiếu hôm nay + cột "Đếm tủ thực tế" gõ thẳng trong bảng (raw-meat.md "Đếm tủ cuối ngày"). */
-function Reconcile({ d }: { d: RawOverview }) {
+// ================================================================ Bảng thịt sống theo ngày
+
+interface Cell {
+  bought: number;
+  used: number;
+  loss: number;
+  expected: number;
+  counted: number | null;
+  diff: number | null;
+  counted_by: string | null;
+  counted_at: string | null;
+  /** Ngày không có phát sinh: "Phải còn" chỉ mang từ hôm trước. */
+  idle: boolean;
+}
+
+/** Ô từng ngày của 1 loại; ngày không phát sinh mang "Phải còn" từ ngày trước (như rawHistory phía server). */
+function buildCells(t: RawType, days: string[], rows: HistoryRow[], d: RawOverview): Map<string, Cell> {
+  const mine = rows.filter((r) => r.raw_id === t.id);
+  const byDay = new Map(mine.map((r) => [r.day, r]));
+  const todayRow = d.today.find((x) => x.raw_id === t.id);
+  // Mốc đầu kỳ: "Đầu ngày" của dòng sớm nhất trong kỳ (history trả mới → cũ); kỳ không phát sinh → tồn hôm nay.
+  const first = [...mine].sort((a, b) => a.day.localeCompare(b.day))[0];
+  let carry = first ? first.opening : todayRow?.opening ?? 0;
+  const out = new Map<string, Cell>();
+  for (const day of days) {
+    const r = day === d.day && todayRow ? { ...todayRow, counted_by: byDay.get(day)?.counted_by ?? null, counted_at: byDay.get(day)?.counted_at ?? null } : byDay.get(day);
+    if (r) {
+      out.set(day, { bought: r.bought, used: r.used, loss: r.loss, expected: r.expected, counted: r.counted, diff: r.diff, counted_by: r.counted_by, counted_at: r.counted_at, idle: false });
+      carry = r.counted ?? r.expected;
+    } else {
+      out.set(day, { bought: 0, used: 0, loss: 0, expected: carry, counted: null, diff: null, counted_by: null, counted_at: null, idle: true });
+    }
+  }
+  return out;
+}
+
+function RawMatrix({ d, from, to, period, onPeriod, onModal }: { d: RawOverview; from: string; to: string; period: MatrixPeriod; onPeriod: (p: MatrixPeriod) => void; onModal: (k: 'buy' | 'loss') => void }) {
   const qc = useQueryClient();
+  const hist = useQuery({ queryKey: ['raw', 'history', from, to], queryFn: () => api<HistoryResp>('GET', `/raw-meat/history?from=${from}&to=${to}`) });
+  const buys = useQuery({ queryKey: ['raw', 'buys', from, to], queryFn: () => api<{ items: Buy[] }>('GET', `/raw-meat/purchases?from=${from}&to=${to}`) });
   const [vals, setVals] = useState<Record<string, string>>({});
-  const m = useMutation({
+  const [open, setOpen] = useState<{ day: string; raw: RawType } | null>(null);
+  const days = useMemo(() => daysBetween(from, to), [from, to]);
+  const hasToday = days.includes(d.day);
+
+  const count = useMutation({
     mutationFn: () => {
-      const key = uuidv7();
       const rows = d.today.filter((r) => (vals[r.raw_id] ?? '') !== '').map((r) => ({ raw_id: r.raw_id, counted: Number(vals[r.raw_id]) }));
-      return api<{ rows: Array<{ raw_id: string; diff: number }>; short: boolean }>('POST', '/raw-meat/counts', { rows }, { idempotencyKey: key });
+      return api<{ rows: Array<{ raw_id: string; diff: number }>; short: boolean }>('POST', '/raw-meat/counts', { rows }, { idempotencyKey: uuidv7() });
     },
     onSuccess: (r) => {
       toast(r.short ? 'Thiếu con — máy đã báo chủ, kiểm tra lại số nhập lò' : 'Đã lưu số đếm tủ', r.short ? 'danger' : 'default');
@@ -126,131 +162,229 @@ function Reconcile({ d }: { d: RawOverview }) {
     },
     onError: (e) => toast(errorMessage(e), 'danger'),
   });
+
+  const rows = hist.data?.items ?? [];
+  const buyItems = buys.data?.items ?? [];
+  const okBuys = buyItems.filter((b) => !b.void);
+  const cells = new Map(d.types.map((t) => [t.id, buildCells(t, days, rows, d)]));
+  const shortDays = new Set<string>();
+  for (const m of cells.values()) for (const [day, c] of m) if (c.diff !== null && c.diff < 0) shortDays.add(day);
   const filled = d.today.some((r) => (vals[r.raw_id] ?? '') !== '');
-  if (!d.today.length) return <EmptyState>Chưa có loại thịt sống (cần thành phẩm gia cầm có số gram/con).</EmptyState>;
+  const alertsByDay = new Map<string, string[]>();
+  for (const a of hist.data?.alerts ?? []) alertsByDay.set(a.day, [...(alertsByDay.get(a.day) ?? []), `${d.types.find((t) => t.id === a.raw_id)?.name ?? a.raw_id}: ${a.staff_name ?? ''}`]);
+  const buysOf = (day: string, raw: string) => buyItems.filter((b) => b.day === day && b.raw_id === raw);
+
   return (
     <>
-      <Table min={760}>
-        <thead>
-          <tr>
-            <Th>Loại</Th>
-            <Th r>Đầu ngày</Th>
-            <Th r>+ Mua vào</Th>
-            <Th r>− Vào lò</Th>
-            <Th r>− Chết/hỏng</Th>
-            <Th r>= Phải còn</Th>
-            <Th r>Đếm tủ thực tế</Th>
-            <Th r>Chênh lệch</Th>
-          </tr>
-        </thead>
-        <tbody>
-          {d.today.map((r) => {
-            const v = vals[r.raw_id] ?? '';
-            const diff = v !== '' ? Number(v) - r.expected : r.diff;
-            return (
-              <tr key={r.raw_id}>
-                <Td className="font-semibold">{r.name}</Td>
-                <Td r>{r.opening}</Td>
-                <Td r>{r.bought ? `+${r.bought}` : '—'}</Td>
-                <Td r>{r.used ? `−${r.used}` : '—'}</Td>
-                <Td r>{r.loss ? `−${r.loss}` : '—'}</Td>
-                <Td r className="font-bold">{r.expected} con</Td>
-                <Td r>
-                  <Input
-                    num
-                    inputMode="numeric"
-                    className="ml-auto !min-h-[36px] !w-[76px] text-base"
-                    aria-label={`Đếm tủ thực tế ${r.name}`}
-                    placeholder={r.counted !== null ? String(r.counted) : 'con'}
-                    value={v}
-                    onChange={(e) => setVals({ ...vals, [r.raw_id]: digits(e.target.value) })}
-                  />
-                </Td>
-                <Td r className={clsx('font-semibold', diff !== null && diff < 0 && 'text-danger', diff === 0 && 'text-accent', diff !== null && diff > 0 && 'text-warn')}>
-                  {diff === null ? <span className="font-normal text-muted">Chưa đếm</span> : diff < 0 ? `Thiếu ${-diff} con` : diff > 0 ? `Dư ${diff} con` : 'Khớp'}
-                </Td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </Table>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Foot>Cột “Vào lò” tự cộng mỗi lần bấm Nhập lò (theo số con). Không ai sửa tay được.</Foot>
-        <Button variant="primary" disabled={!filled || m.isPending} onClick={() => m.mutate()}>
-          Lưu số đếm tủ
-        </Button>
+      <div className="grid grid-cols-12 gap-3">
+        <KpiCard
+          label="Trong tủ lúc này"
+          value={d.today.map((t) => `${short(t.name)} ${t.counted ?? t.expected}`).join(' · ') || '—'}
+          sub={d.today.every((t) => t.counted !== null) ? 'Đã đếm tủ hôm nay' : 'Số máy tính — tối đếm tủ để xác nhận'}
+        />
+        <KpiCard label="Mua trong kỳ" value={`${okBuys.reduce((n, b) => n + b.con, 0)} con`} sub={`${formatVnd(okBuys.reduce((n, b) => n + b.amount, 0))} · ${okBuys.length} phiếu`} />
+        <KpiCard label="Đang nợ trại" value={formatVnd(d.debt_total)} tone={d.debt_total > 0 ? 'warn' : 'ok'} sub={d.debts.length ? d.debts.map((x) => `${x.supplier} ${x.count} phiếu`).join(' · ') : 'Không nợ'} />
+        <KpiCard
+          label="Ngày thiếu con"
+          value={shortDays.size ? `${shortDays.size} ngày` : 'Không có'}
+          tone={shortDays.size ? 'bad' : 'ok'}
+          sub={shortDays.size ? [...shortDays].sort().map(dm).join(', ') : 'Đếm tủ khớp với sổ'}
+        />
       </div>
+      <Panel
+        title="Bảng thịt sống theo ngày"
+        why={[
+          'Đối chiếu vịt, gà sống mua vào với số đã đưa vào lò, để biết con nào “biến mất”.',
+          'Sáng mua 10 con vịt, cả ngày nhập lò 9 con → tủ phải còn 1 con. Tối đếm tủ không còn con nào → ô Lệch đỏ −1.',
+        ]}
+        note="Mua vào − Vào lò − Chết/hỏng = Phải còn trong tủ. Cuối ngày đếm tủ: thiếu con là có con bị bán ngoài máy hoặc khai nhập lò thiếu. Bấm số ở dòng Mua vào để xem phiếu."
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <PeriodPicker value={period} onChange={onPeriod} today={d.day} />
+            <Button variant="primary" onClick={() => onModal('buy')}>+ Nhập thịt sống</Button>
+            <Button onClick={() => onModal('loss')}>Ghi chết / hỏng</Button>
+          </div>
+        }
+      >
+        {!d.types.length ? (
+          <EmptyState>Chưa có loại thịt sống (cần thành phẩm gia cầm có số gram/con).</EmptyState>
+        ) : !hist.data ? (
+          <EmptyState>{hist.error ? errorMessage(hist.error) : 'Đang tải…'}</EmptyState>
+        ) : (
+          <>
+            <Table min={180 + days.length * 64 + 70}>
+              <thead>
+                <tr>
+                  <Th sticky className="min-w-[150px]">Thịt sống</Th>
+                  {days.map((day) => (
+                    <DayTh
+                      key={day}
+                      day={day}
+                      today={d.day}
+                      extra={alertsByDay.has(day) ? <span title={`1 người làm cả 2 đầu (mua + nhập lò): ${alertsByDay.get(day)!.join(', ')}`} className="mt-0.5 rounded-full bg-danger px-1.5 text-[10px] font-bold normal-case text-white">2 đầu</span> : null}
+                    />
+                  ))}
+                  <Th r>Cộng</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.types.map((t) => {
+                  const m = cells.get(t.id)!;
+                  const list = days.map((day) => m.get(day)!);
+                  const sum = (k: 'bought' | 'used' | 'loss') => list.reduce((n, c) => n + c[k], 0);
+                  const sumDiff = list.reduce((n, c) => n + (c.diff ?? 0), 0);
+                  const line = (label: ReactNode, render: (c: Cell, day: string) => ReactNode, total: ReactNode, opts: { strong?: boolean; tint?: (c: Cell) => string | false } = {}) => (
+                    <tr>
+                      <Td sticky className={clsx('whitespace-nowrap pl-4 text-sm', opts.strong ? 'font-semibold' : 'text-muted')}>{label}</Td>
+                      {days.map((day) => {
+                        const c = m.get(day)!;
+                        return (
+                          <Td key={day} r className={clsx('!px-1 text-center tabular-nums', day === d.day && 'bg-surface-2', opts.tint?.(c))}>
+                            {render(c, day)}
+                          </Td>
+                        );
+                      })}
+                      <Td r className="font-semibold tabular-nums">{total}</Td>
+                    </tr>
+                  );
+                  return (
+                    <Fragment key={t.id}>
+                      <tr>
+                        <Td sticky className="!bg-surface-2 font-bold">{t.name}</Td>
+                        <Td colSpan={days.length + 1} className="!bg-surface-2" />
+                      </tr>
+                      {line(
+                        'Mua vào',
+                        (c, day) => {
+                          if (!c.bought) return <span className="text-muted">·</span>;
+                          const bs = buysOf(day, t.id).filter((b) => !b.void);
+                          const flag = bs.some((b) => b.flag);
+                          const cash = bs.some((b) => b.payment === 'cash');
+                          return (
+                            <button
+                              type="button"
+                              className="font-semibold text-info underline decoration-dotted underline-offset-2 hover:decoration-solid"
+                              title="Xem phiếu mua ngày này"
+                              onClick={() => setOpen({ day, raw: t })}
+                            >
+                              {c.bought}
+                              {cash ? <sup className="text-warn">•</sup> : null}
+                              {flag ? <sup className="text-danger">⚠</sup> : null}
+                            </button>
+                          );
+                        },
+                        sum('bought'),
+                        { strong: true },
+                      )}
+                      {line('Vào lò', (c) => (c.used ? c.used : <span className="text-muted">·</span>), sum('used'))}
+                      {line('Chết / hỏng', (c) => (c.loss ? <span className="text-warn">{c.loss}</span> : ''), sum('loss') || '')}
+                      {line('Phải còn', (c) => <span className={clsx(c.idle && 'text-muted')}>{c.expected}</span>, '', { strong: true })}
+                      {line(
+                        'Đếm được',
+                        (c, day) => {
+                          if (day === d.day && hasToday) {
+                            return (
+                              <Input
+                                num
+                                inputMode="numeric"
+                                className="mx-auto !min-h-[32px] !w-[56px] text-center"
+                                aria-label={`Đếm tủ hôm nay ${t.name}`}
+                                placeholder={c.counted !== null ? String(c.counted) : 'đếm'}
+                                value={vals[t.id] ?? ''}
+                                onChange={(e) => setVals({ ...vals, [t.id]: digits(e.target.value) })}
+                              />
+                            );
+                          }
+                          return c.counted === null ? '' : <span title={c.counted_by ? `${c.counted_by}${c.counted_at ? ` · ${formatClock(Date.parse(c.counted_at))}` : ''}` : undefined}>{c.counted}</span>;
+                        },
+                        '',
+                      )}
+                      {line(
+                        'Lệch',
+                        (c, day) => {
+                          const v = day === d.day && (vals[t.id] ?? '') !== '' ? Number(vals[t.id]) - c.expected : c.diff;
+                          if (v === null) return '';
+                          return <span className={clsx('font-bold', v < 0 ? 'text-danger' : v > 0 ? 'text-warn' : 'text-accent')}>{v > 0 ? `+${v}` : v === 0 ? '✓' : v}</span>;
+                        },
+                        sumDiff ? <span className={sumDiff < 0 ? 'text-danger' : 'text-warn'}>{sumDiff > 0 ? `+${sumDiff}` : sumDiff}</span> : '',
+                        { strong: true, tint: (c) => c.diff !== null && c.diff < 0 && '!bg-danger-soft' },
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </Table>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+                <span><b className="text-warn">•</b> có phiếu trả tiền két</span>
+                <span><b className="text-danger">⚠</b> lệch hóa đơn trại</span>
+                <span><b className="text-accent">✓</b> đếm khớp</span>
+                <span className="rounded bg-danger-soft px-1 text-danger">ô đỏ</span> thiếu con
+                <span><b className="text-danger">2 đầu</b> 1 người vừa mua vừa nhập lò</span>
+              </div>
+              {hasToday ? (
+                <Button variant="primary" disabled={!filled || count.isPending} onClick={() => count.mutate()}>
+                  Lưu số đếm tủ
+                </Button>
+              ) : null}
+            </div>
+            <Foot>Dòng “Vào lò” tự cộng mỗi lần bấm Nhập lò (theo số con), không ai sửa tay được. Quản lý ghi phiếu mua, NV quay bấm Nhập lò — hai người khác nhau thì tối đếm tủ mới có ý nghĩa.</Foot>
+          </>
+        )}
+      </Panel>
+      {open ? <DayBuys day={open.day} raw={open.raw} items={buysOf(open.day, open.raw.id)} onClose={() => setOpen(null)} /> : null}
     </>
   );
 }
 
-function Buys({ debtTotal }: { debtTotal: number }) {
+/** Các phiếu mua 1 ngày của 1 loại — mở khi bấm ô "Mua vào". */
+function DayBuys({ day, raw, items, onClose }: { day: string; raw: RawType; items: Buy[]; onClose: () => void }) {
   const qc = useQueryClient();
-  const [range, setRange] = useState<'today' | 'week'>('today');
-  const q = useQuery({ queryKey: ['raw', 'buys'], queryFn: () => api<{ items: Buy[] }>('GET', '/raw-meat/purchases') });
   const [voiding, setVoiding] = useState<Buy | null>(null);
-  const today = useRawOverview().data?.day;
-  const items = (q.data?.items ?? []).filter((b) => range === 'week' || b.day === today);
+  const ok = items.filter((b) => !b.void);
   return (
-    <Panel
-      title={range === 'today' ? 'Phiếu mua thịt sống hôm nay' : 'Phiếu mua thịt sống 7 ngày'}
-      action={<Seg className="flex-none" value={range} onChange={setRange} options={[{ value: 'today', label: 'Hôm nay' }, { value: 'week', label: '7 ngày' }]} />}
-    >
-      {!q.data ? (
-        <EmptyState>{q.error ? errorMessage(q.error) : 'Đang tải…'}</EmptyState>
-      ) : !items.length ? (
-        <EmptyState>{range === 'today' ? 'Hôm nay chưa có phiếu mua' : 'Chưa có phiếu mua 7 ngày qua'}</EmptyState>
-      ) : (
-        <Table min={820}>
-          <thead>
-            <tr>
-              <Th>Giờ</Th>
-              <Th>Loại</Th>
-              <Th r>Số con</Th>
-              <Th>Nơi mua</Th>
-              <Th r>Tiền</Th>
-              <Th>Trả bằng</Th>
-              <Th>Người ghi</Th>
-              <Th>Phiếu giao</Th>
-              <Th />
-            </tr>
-          </thead>
-          <tbody>
+    <>
+      <Modal wide title={`${raw.name} · ${dm(day)}`} onClose={onClose}>
+        {!items.length ? (
+          <EmptyState>Không có phiếu</EmptyState>
+        ) : (
+          <div className="flex flex-col divide-y divide-line">
             {items.map((b) => (
-              <tr key={b.id} className={clsx(b.void && 'text-muted')}>
-                <Td className="whitespace-nowrap">{range === 'week' ? `${dm(b.day)} ` : ''}{formatClock(Date.parse(b.created_at))}</Td>
-                <Td className={clsx(b.void && 'line-through')}>{b.raw_name}</Td>
-                <Td r className={clsx('font-bold', b.void && 'line-through')}>{b.con}</Td>
-                <Td>{b.supplier}</Td>
-                <Td r className={clsx('whitespace-nowrap', b.void && 'line-through')}>{formatVnd(b.amount)}</Td>
-                <Td className="text-muted">
-                  {b.void ? (
-                    <Pill tone="stock">Đã hủy{b.voided_name ? ` · ${b.voided_name}` : ''}</Pill>
-                  ) : b.payment === 'debt' && !b.paid ? (
-                    <span className="font-semibold text-danger">Ghi nợ · còn nợ</span>
-                  ) : (
-                    `${PAY_LABEL[b.payment]}${b.payment === 'debt' ? ' · đã trả' : ''}`
-                  )}
-                  {b.farm_checked ? <Pill tone="new" className="ml-1">Đã đối chiếu</Pill> : null}
-                  {b.flag ? <Pill tone="danger" className="ml-1">Lệch HĐ trại</Pill> : null}
-                  {b.void && b.void_reason ? <div className="text-xs">Lý do hủy: {b.void_reason}</div> : null}
-                </Td>
-                <Td>{b.staff_name}</Td>
-                <Td><PhotoButton photoKey={b.photo} title="Ảnh phiếu giao" /></Td>
-                <Td r>
-                  {!b.void && !b.farm_checked && !(b.payment === 'debt' && b.paid) ? (
+              <div key={b.id} className={clsx('flex flex-col gap-1 py-2.5', b.void && 'text-muted')}>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="w-12 tabular-nums text-muted">{formatClock(Date.parse(b.created_at))}</span>
+                  <b className={clsx('min-w-[140px] flex-1', b.void && 'line-through')}>{b.supplier}</b>
+                  <span className={clsx('font-bold tabular-nums', b.void && 'line-through')}>{b.con} con</span>
+                  <span className={clsx('w-28 text-right tabular-nums', b.void && 'line-through')}>{formatVnd(b.amount)}</span>
+                  <PhotoButton photoKey={b.photo} title="Ảnh phiếu giao" />
+                  {canVoid(b) ? (
                     <Button size="sm" variant="danger" onClick={() => setVoiding(b)}>Hủy phiếu</Button>
                   ) : null}
-                </Td>
-              </tr>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pl-[60px] text-sm text-muted">
+                  <span>{b.staff_name}</span>·
+                  {b.void ? (
+                    <Pill tone="stock">Đã hủy{b.voided_name ? ` · ${b.voided_name}` : ''}</Pill>
+                  ) : b.payment === 'debt' ? (
+                    <Pill tone={b.paid ? 'ready' : 'low'}>{b.paid ? 'Ghi nợ · đã trả' : 'Ghi nợ · chưa trả'}</Pill>
+                  ) : (
+                    <Pill tone="ready">{PAY_LABEL[b.payment]}</Pill>
+                  )}
+                  {b.farm_checked ? <Pill tone="new">Đã đối chiếu trại</Pill> : null}
+                  {b.flag ? <Pill tone="danger">Lệch HĐ trại: trại {b.flag.invoice_con} con / máy {b.flag.pos_con} con</Pill> : null}
+                </div>
+                {b.void && b.void_reason ? <div className="pl-[60px] text-sm">Lý do hủy: {b.void_reason}</div> : null}
+              </div>
             ))}
-          </tbody>
-        </Table>
-      )}
-      <Foot>
-        Quản lý ghi phiếu mua và chụp phiếu giao của trại. NV quay bấm Nhập lò. Hai người khác nhau thì tối đếm tủ mới có ý nghĩa.
-        {debtTotal > 0 ? <> · Đang nợ trại: <b className="text-danger">{formatVnd(debtTotal)}</b></> : null}
-      </Foot>
+            <div className="flex justify-between pt-2.5 font-bold">
+              <span>Cộng</span>
+              <span>
+                {ok.reduce((n, b) => n + b.con, 0)} con · {formatVnd(ok.reduce((n, b) => n + b.amount, 0))}
+              </span>
+            </div>
+          </div>
+        )}
+      </Modal>
       {voiding ? (
         <VoidModal
           title={`Hủy phiếu ${voiding.raw_name} ${voiding.con} con`}
@@ -263,66 +397,95 @@ function Buys({ debtTotal }: { debtTotal: number }) {
           }}
         />
       ) : null}
-    </Panel>
+    </>
   );
 }
 
-/** Bảng đối chiếu các ngày (raw-meat.md). */
-function History() {
-  const q = useQuery({ queryKey: ['raw', 'history'], queryFn: () => api<{ items: HistoryRow[]; alerts: Array<{ day: string; raw_id: string; staff_name: string | null }> }>('GET', '/raw-meat/history') });
+// ================================================================ Công nợ trại (Chủ)
+
+/** Ma trận trại × ngày của các phiếu chưa đối chiếu; [Đối chiếu & trả] mở hộp thoại (raw-meat.md). */
+function FarmDebt({ from, to, today }: { from: string; to: string; today: string }) {
+  const q = useQuery({ queryKey: ['raw', 'farm'], queryFn: () => api<{ items: Buy[] }>('GET', '/raw-meat/purchases?unchecked=1') });
+  const [open, setOpen] = useState<string | null>(null);
+  const days = useMemo(() => daysBetween(from, to), [from, to]);
+  const groups = useMemo(() => {
+    const m = new Map<string, Buy[]>();
+    for (const b of (q.data?.items ?? []).slice().sort((a, b) => a.created_at.localeCompare(b.created_at))) m.set(b.supplier, [...(m.get(b.supplier) ?? []), b]);
+    return [...m.entries()];
+  }, [q.data]);
+  const hasOlder = groups.some(([, items]) => items.some((b) => b.day < from));
+  const openItems = open ? groups.find(([s]) => s === open)?.[1] ?? [] : [];
   return (
-    <Panel title="Đối chiếu các ngày">
+    <Panel
+      title="Công nợ trại"
+      why={[
+        'Khi trả tiền cho trại, so tổng số con và số tiền quản lý đã ghi với hóa đơn của trại. Chủ không cần có mặt lúc nhận hàng mà vẫn biết số mua vào có đúng không.',
+        'Tuần này quản lý ghi Trại vịt Hưng 22 con. Hóa đơn trại tính 23 con → có 1 con nhận về mà không ghi vào máy. Xem ảnh phiếu giao, hỏi quản lý trước khi trả.',
+      ]}
+      note="Số con các phiếu chưa đối chiếu với hóa đơn trại, theo ngày. Bấm Đối chiếu & trả, gõ số con + số tiền trên hóa đơn trại: khớp thì trả, lệch thì máy báo đỏ."
+    >
       {!q.data ? (
         <EmptyState>{q.error ? errorMessage(q.error) : 'Đang tải…'}</EmptyState>
-      ) : !q.data.items.length ? (
-        <EmptyState>Chưa có số liệu</EmptyState>
+      ) : !groups.length ? (
+        <EmptyState>Không còn phiếu chưa đối chiếu</EmptyState>
       ) : (
-        <>
-          {q.data.alerts.length ? (
-            <InfoBox tone="danger">
-              1 người làm cả 2 đầu (mua + nhập lò): {q.data.alerts.map((a) => `${dm(a.day)} ${q.data.items.find((r) => r.raw_id === a.raw_id)?.name ?? a.raw_id} — ${a.staff_name ?? ''}`).join(' · ')}
-            </InfoBox>
-          ) : null}
-          <Table min={860}>
-            <thead>
-              <tr>
-                <Th>Ngày</Th>
-                <Th>Loại</Th>
-                <Th r>Đầu ngày</Th>
-                <Th r>Mua</Th>
-                <Th r>Vào lò</Th>
-                <Th r>Chết/hỏng</Th>
-                <Th r>Phải còn</Th>
-                <Th r>Đếm được</Th>
-                <Th r>Chênh lệch</Th>
-                <Th>Người đếm</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {q.data.items.map((r) => (
-                <tr key={`${r.day}-${r.raw_id}`}>
-                  <Td>{dm(r.day)}</Td>
-                  <Td>
-                    {r.name}
-                    {r.same_hands ? <Pill tone="danger" className="ml-1">1 người 2 đầu</Pill> : null}
-                  </Td>
-                  <Td r>{r.opening}</Td>
-                  <Td r>{r.bought}</Td>
-                  <Td r>{r.used}</Td>
-                  <Td r>{r.loss || '—'}</Td>
-                  <Td r>{r.expected}</Td>
-                  <Td r>{r.counted ?? '—'}</Td>
-                  <Td r className={clsx('font-bold', r.diff !== null && r.diff < 0 && 'text-danger', r.diff === 0 && 'text-accent', r.diff !== null && r.diff > 0 && 'text-warn')}>
-                    {r.diff === null ? <span className="font-normal text-muted">Chưa đếm</span> : r.diff < 0 ? `Thiếu ${-r.diff} con` : r.diff > 0 ? `Dư ${r.diff} con` : 'Khớp'}
-                  </Td>
-                  <Td>{r.counted_by ?? ''}</Td>
-                </tr>
+        <Table min={220 + days.length * 56 + (hasOlder ? 70 : 0) + 280}>
+          <thead>
+            <tr>
+              <Th sticky className="min-w-[170px]">Trại</Th>
+              {hasOlder ? <Th r>Trước {dm(from)}</Th> : null}
+              {days.map((day) => (
+                <DayTh key={day} day={day} today={today} />
               ))}
-            </tbody>
-          </Table>
-          <Foot>Chênh lệch âm = thiếu con: mua vào mà không đưa vào lò, cũng không còn trong tủ.</Foot>
-        </>
+              <Th r>Chưa đối chiếu</Th>
+              <Th r>Đang nợ</Th>
+              <Th />
+            </tr>
+          </thead>
+          <tbody>
+            {groups.map(([supplier, items]) => {
+              const cell = (list: Buy[]) => {
+                if (!list.length) return <span className="text-muted">·</span>;
+                const n = list.reduce((x, b) => x + b.con, 0);
+                return (
+                  <span className={clsx('font-semibold', list.some((b) => b.flag) && 'text-danger')} title={list.map((b) => `${b.raw_name} ${b.con} con · ${formatVnd(b.amount)} · ${PAY_LABEL[b.payment]}`).join('\n')}>
+                    {n}
+                    {list.some((b) => b.flag) ? <sup>⚠</sup> : null}
+                  </span>
+                );
+              };
+              const debt = items.filter((b) => b.payment === 'debt' && !b.paid).reduce((n, b) => n + b.amount, 0);
+              const flagged = items.some((b) => b.flag);
+              return (
+                <tr key={supplier} className={clsx(flagged && 'bg-danger-soft')}>
+                  <Td sticky className={clsx('font-semibold', flagged && '!bg-danger-soft')}>
+                    {supplier}
+                    {flagged ? <div className="text-xs font-normal text-danger">Có phiếu lệch hóa đơn trại</div> : null}
+                  </Td>
+                  {hasOlder ? <Td r className="tabular-nums">{cell(items.filter((b) => b.day < from))}</Td> : null}
+                  {days.map((day) => (
+                    <Td key={day} r className={clsx('!px-1 text-center tabular-nums', day === today && 'bg-surface-2')}>
+                      {cell(items.filter((b) => b.day === day))}
+                    </Td>
+                  ))}
+                  <Td r className="whitespace-nowrap tabular-nums">
+                    {items.reduce((n, b) => n + b.con, 0)} con · {items.length} phiếu
+                  </Td>
+                  <Td r className={clsx('whitespace-nowrap font-bold tabular-nums', debt > 0 && 'text-danger')}>{debt ? formatVnd(debt) : '—'}</Td>
+                  <Td r>
+                    <Button size="sm" variant="primary" onClick={() => setOpen(supplier)}>Đối chiếu &amp; trả</Button>
+                  </Td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </Table>
       )}
+      {open ? (
+        <Modal wide title={`Đối chiếu & trả · ${open}`} onClose={() => setOpen(null)}>
+          {openItems.length ? <FarmBlock key={open} supplier={open} items={openItems} /> : <InfoBox tone="info">Đã đối chiếu xong các phiếu của {open}.</InfoBox>}
+        </Modal>
+      ) : null}
     </Panel>
   );
 }
@@ -465,34 +628,6 @@ export function LossForm({ types, onClose, onDone }: { types: RawType[]; onClose
   );
 }
 
-
-/** Đối chiếu với trại & Trả tiền (Chủ) — raw-meat.md. Mỗi trại có phiếu chưa đối chiếu là 1 khối. */
-function Farm() {
-  const q = useQuery({ queryKey: ['raw', 'farm'], queryFn: () => api<{ items: Buy[] }>('GET', '/raw-meat/purchases?unchecked=1') });
-  const groups = useMemo(() => {
-    const m = new Map<string, Buy[]>();
-    for (const b of (q.data?.items ?? []).slice().sort((a, b) => a.created_at.localeCompare(b.created_at))) m.set(b.supplier, [...(m.get(b.supplier) ?? []), b]);
-    return [...m.entries()];
-  }, [q.data]);
-  return (
-    <Panel
-      title="Đối chiếu với trại, trả tiền"
-      why={[
-        'Khi trả tiền cho trại, so tổng số con và số tiền quản lý đã ghi với hóa đơn của trại. Chủ không cần có mặt lúc nhận hàng mà vẫn biết số mua vào có đúng không.',
-        'Tuần này quản lý ghi Trại vịt Hưng 22 con. Hóa đơn trại tính 23 con → có 1 con nhận về mà không ghi vào máy. Xem ảnh phiếu giao, hỏi quản lý trước khi trả.',
-      ]}
-      note="Quản lý ghi phiếu mua (ghi nợ). Khi trả tiền, so tổng số con, tổng tiền máy ghi với hóa đơn của trại. Khớp thì trả. Lệch là có con được khai thiếu hoặc khai thừa."
-    >
-      {!q.data ? (
-        <EmptyState>{q.error ? errorMessage(q.error) : 'Đang tải…'}</EmptyState>
-      ) : !groups.length ? (
-        <EmptyState>Không còn phiếu chưa đối chiếu</EmptyState>
-      ) : (
-        groups.map(([supplier, items]) => <FarmBlock key={supplier} supplier={supplier} items={items} />)
-      )}
-    </Panel>
-  );
-}
 
 function FarmBlock({ supplier, items }: { supplier: string; items: Buy[] }) {
   const qc = useQueryClient();

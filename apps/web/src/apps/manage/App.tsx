@@ -16,7 +16,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
     return this.props.children;
   }
 }
-import { api, onAuthEvents, setAuth } from '../../shared/api';
+import { api, getAuth, onAuthEvents, setAuth } from '../../shared/api';
 import { delMeta, getMeta, setMeta } from '../../shared/db';
 import { PinOnlyLoginScreen } from '../../shared/screens';
 import { ApproveModal } from '../pos/Approve';
@@ -89,8 +89,15 @@ export function App() {
   );
 }
 
+let loggingOut = false;
 async function logout() {
-  await api('POST', '/auth/logout').catch(() => undefined);
+  if (loggingOut) return;
+  loggingOut = true;
+  try {
+    if (getAuth().session) await api('POST', '/auth/logout').catch(() => undefined);
+  } finally {
+    loggingOut = false;
+  }
   setAuth({ session: null });
   await delMeta('manage', 'session');
   useManage.setState({ session: null });

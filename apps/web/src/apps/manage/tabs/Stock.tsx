@@ -1,7 +1,7 @@
 /**
  * Kho thành phẩm (features/inventory.md, ui/management-panel.md "Kho"), bố cục theo prototype:
  * Dòng thịt hôm nay (mua sống → vào lò → bán → bỏ → còn lại) · Thành phẩm đang bán · Gợi ý quay ngày mai ·
- * Bật/tắt món (pos.soldOut) · Chốt kho cuối ngày + Hao hụt 7 ngày · Lịch sử kho (sửa / hủy phiếu → duyệt) · Danh mục & ngưỡng.
+ * Bật/tắt món (pos.soldOut) · Chốt kho cuối ngày + Hao hụt theo ngày · Lịch sử kho (sửa / hủy phiếu → duyệt) · Danh mục & ngưỡng.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
@@ -13,7 +13,7 @@ import { withApproval } from '../../pos/Approve';
 import { useHubEvent } from '../hub';
 import { PhotoInput } from '../photoInline';
 import { Panel } from '../sections/Panel';
-import { Foot, Table, Td, Th } from '../sections/stock/table';
+import { addDays, DayTh, daysBetween, Foot, Table, Td, Th } from '../sections/stock/table';
 import { can, useManage } from '../session';
 import { RawModal, useRawOverview, type RawOverview } from './RawMeat';
 import type { ProductRow } from './ui';
@@ -568,65 +568,92 @@ function ShrinkRow({ name, pos, actual, pct }: { name: string; pos: number; actu
   );
 }
 
-// ---------------------------------------------------------------- Hao hụt 7 ngày
+// ---------------------------------------------------------------- Hao hụt theo ngày
 
+/**
+ * Hao hụt theo ngày (inventory.md "Bảng hao hụt theo ngày"): ma trận mặt hàng × ngày như Bảng lương,
+ * kỳ 7 / 30 ngày, cột TB, ô tô nền theo mức; 0% từ 3 ngày liền → viền "đáng ngờ".
+ */
 function ShrinkTable({ products }: { products: Product[] }) {
-  const q = useShrink();
-  const days = [...new Set((q.data?.items ?? []).map((x) => x.day))].sort();
-  const cell = (pid: string, d: string) => q.data!.items.find((x) => x.product_id === pid && x.day === d);
+  const [n, setN] = useState<7 | 30>(7);
+  const q = useQuery({ queryKey: ['stock-shrink', n], queryFn: () => api<{ items: ShrinkItem[] }>('GET', `/stock/shrink?days=${n}`) });
+  const day = today();
+  const days = daysBetween(addDays(day, -(n - 1)), day);
+  const cell = (pid: string, d: string) => q.data?.items.find((x) => x.product_id === pid && x.day === d);
   return (
     <Panel
-      title="Hao hụt các lần chốt gần nhất"
+      title="Hao hụt theo ngày"
       why={[
         'Xem hao hụt nhiều ngày để thấy xu hướng, không kết luận từ một ngày lẻ.',
-        'Heo quay 3–4% mỗi ngày là bình thường. Có ngày 7,8% (▲) → xem ai trực. Ngày nào cũng đúng 0% → có thể không cân thật.',
+        'Heo quay 3–4% mỗi ngày là bình thường. Có ngày 7,8% (ô vàng) → xem ai trực. Ngày nào cũng đúng 0% → có thể không cân thật.',
       ]}
-      note="Hao hụt = số máy tính còn − số cân thực, chia cho lượng nhập trong ngày. Số âm là cân thừa."
+      note="Hao hụt = số máy tính còn − số cân thực, chia cho lượng nhập trong ngày. Số âm là cân thừa. Rê chuột vào ô để xem số cân."
+      action={<Seg className="flex-none" value={String(n)} onChange={(v) => setN(v === '30' ? 30 : 7)} options={[{ value: '7', label: '7 ngày' }, { value: '30', label: '30 ngày' }]} />}
     >
       {q.isLoading ? (
         <EmptyState>Đang tải…</EmptyState>
       ) : !q.data?.items.length ? (
-        <EmptyState>Chưa có dữ liệu chốt kho 7 ngày qua</EmptyState>
+        <EmptyState>Chưa có dữ liệu chốt kho {n} ngày qua</EmptyState>
       ) : (
-        <Table min={520}>
+        <Table min={170 + days.length * 60 + 80}>
           <thead>
             <tr>
-              <Th>Mặt hàng</Th>
+              <Th sticky className="min-w-[140px]">Mặt hàng</Th>
               {days.map((d) => (
-                <Th key={d} r>
-                  {d.slice(8, 10)}-{d.slice(5, 7)}
-                </Th>
+                <DayTh key={d} day={d} today={day} />
               ))}
+              <Th r>TB</Th>
             </tr>
           </thead>
           <tbody>
-            {products.map((p) => (
-              <tr key={p.id}>
-                <Td className="font-semibold">{p.name}</Td>
-                {days.map((d) => {
-                  const c = cell(p.id, d);
-                  const a = c ? Math.abs(c.variance_pct) : 0;
-                  return (
-                    <Td
-                      key={d}
-                      r
-                      className={clsx('whitespace-nowrap', c && c.in_qty > 0 ? shrinkTone(c.variance_pct) || 'text-accent' : '')}
-                      title={c ? `Máy ${formatWeight(c.pos)} · Cân ${formatWeight(c.actual)} · Nhập ${formatWeight(c.in_qty)}${c.note ? ` · ${c.note}` : ''}` : undefined}
-                    >
-                      {c ? (c.in_qty > 0 ? `${a >= 50 ? '▲ ' : ''}${formatPermille(c.variance_pct)}` : '—') : ''}
-                    </Td>
-                  );
-                })}
-              </tr>
-            ))}
+            {products.map((p) => {
+              const list = days.map((d) => cell(p.id, d));
+              const valid = list.filter((c): c is ShrinkItem => !!c && c.in_qty > 0);
+              const avg = valid.length ? Math.round(valid.reduce((a, c) => a + c.variance_pct, 0) / valid.length) : null;
+              // 0% từ 3 ngày chốt liền trở lên → đáng ngờ.
+              const zeroStreak = new Set<string>();
+              let run: string[] = [];
+              for (const c of list) {
+                if (c && c.in_qty > 0 && c.variance_pct === 0) run.push(c.day);
+                else if (c) run = [];
+                if (run.length >= 3) run.forEach((d) => zeroStreak.add(d));
+              }
+              return (
+                <tr key={p.id}>
+                  <Td sticky className="font-semibold">{p.name}</Td>
+                  {list.map((c, i) => {
+                    const d = days[i]!;
+                    const a = c ? Math.abs(c.variance_pct) : 0;
+                    const has = !!c && c.in_qty > 0;
+                    return (
+                      <Td
+                        key={d}
+                        r
+                        className={clsx(
+                          '!px-1 text-center tabular-nums whitespace-nowrap',
+                          has && a > 100 && '!bg-danger-soft font-bold text-danger',
+                          has && a >= 50 && a <= 100 && '!bg-warn-soft font-semibold text-warn',
+                          has && a < 50 && 'text-accent',
+                          zeroStreak.has(d) && '!text-muted outline-dashed outline-1 -outline-offset-4 outline-[var(--muted)]',
+                        )}
+                        title={c ? `Máy ${formatWeight(c.pos)} · Cân ${formatWeight(c.actual)} · Nhập ${formatWeight(c.in_qty)}${c.note ? ` · ${c.note}` : ''}${zeroStreak.has(d) ? ' · 0% nhiều ngày liền: đáng ngờ' : ''}` : undefined}
+                      >
+                        {c ? (has ? formatPermille(c.variance_pct) : '—') : ''}
+                      </Td>
+                    );
+                  })}
+                  <Td r className={clsx('whitespace-nowrap font-bold', avg !== null && shrinkTone(avg))}>{avg === null ? '—' : formatPermille(avg)}</Td>
+                </tr>
+              );
+            })}
           </tbody>
         </Table>
       )}
       <div className="flex flex-wrap gap-x-5 gap-y-1 border-t border-line pt-2 text-xs">
         <span className="text-accent">Dưới 5%: bình thường</span>
-        <span className="text-warn">5–10%: kiểm tra định lượng chặt</span>
-        <span className="text-danger">Trên 10%: có vấn đề (thất thoát)</span>
-        <span className="text-muted">0% nhiều ngày: đáng ngờ (có thể cân khống)</span>
+        <span className="rounded bg-warn-soft px-1 text-warn">5–10%: kiểm tra định lượng chặt</span>
+        <span className="rounded bg-danger-soft px-1 text-danger">Trên 10%: có vấn đề (thất thoát)</span>
+        <span className="text-muted outline-dashed outline-1 outline-[var(--muted)] px-1">0% nhiều ngày liền: đáng ngờ (có thể cân khống)</span>
       </div>
     </Panel>
   );

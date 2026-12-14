@@ -12,7 +12,7 @@ import { businessDate, formatClock, formatVnd, LIMITS, uuidv7 } from '@pos/share
 import { Button, EmptyState, Field, InfoBox, Input, Modal, Pill, Seg, Switch, toast } from '../../../design-system/components';
 import { api, errorMessage } from '../../../shared/api';
 import { Panel } from '../sections/Panel';
-import { Table, Td, Th } from '../sections/stock/table';
+import { DayTh, daysBetween, Table, Td, Th } from '../sections/stock/table';
 import { useManage } from '../session';
 import { PhotoButton, PhotoField } from './PhotoField';
 import { VoidModal } from './RawMeat';
@@ -48,7 +48,7 @@ interface Batch {
   void_reason: string | null;
   voided_name: string | null;
   approval: { status: string; decided_name: string | null } | null;
-  lines: Array<{ id: string; name: string; unit: string; qty: number; unit_price: number; total: number }>;
+  lines: Array<{ id: string; ingredient_id: string; name: string; unit: string; qty: number; unit_price: number; total: number }>;
 }
 
 const nf = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 });
@@ -149,7 +149,11 @@ export default function Ingredients() {
         </Panel>
       ) : (
         <section className="flex min-w-0 flex-col gap-3 rounded border border-line bg-surface p-4">
-          <StockTable items={items} onEdit={setEdit} onSeeded={refresh} />
+          {period === 'day' || !items.length ? (
+            <StockTable items={items} onEdit={setEdit} onSeeded={refresh} />
+          ) : (
+            <IngMatrix items={items} from={from} to={to} today={today} batches={buys.data?.items ?? []} onEdit={setEdit} />
+          )}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-2.5 text-xs text-muted">
             <b className="text-fg">Cuối kỳ = Đầu kỳ + Nhập ± Kiểm kê</b>
             <span>“Đủ dùng” = Cuối kỳ ÷ lượng dùng TB/ngày (tính từ các lần kiểm kê) — cần ít nhất 1 lần kiểm kê.</span>
@@ -230,6 +234,96 @@ function StockTable({ items, onEdit, onSeeded }: { items: Ing[]; onEdit: (i: Ing
             </Td>
           </tr>
         ))}
+      </tbody>
+    </Table>
+  );
+}
+
+/**
+ * Kỳ Tuần / Tháng (ingredients.md "Cột hiện trên bảng nguyên liệu"): ma trận như Bảng lương —
+ * Đầu kỳ | mỗi ngày: + nhập (xanh) / ± kiểm kê (đỏ nếu hụt) | Cuối kỳ | Đủ dùng; hàng cuối Tiền nhập.
+ */
+function IngMatrix({ items, from, to, today, batches, onEdit }: { items: Ing[]; from: string; to: string; today: string; batches: Batch[]; onEdit: (i: Ing) => void }) {
+  const days = daysBetween(from, to);
+  const checks = useQuery({
+    queryKey: ['ing-checks', from, to],
+    queryFn: () => api<{ items: Array<{ day: string; ingredient_id: string; diff: number; system_qty: number; actual_qty: number; staff_name: string | null }> }>('GET', `/ingredients/checks?from=${from}&to=${to}`),
+  });
+  const ok = batches.filter((b) => !b.void);
+  const added = new Map<string, number>();
+  const price = new Map<string, string[]>();
+  for (const b of ok)
+    for (const l of b.lines) {
+      const k = `${l.ingredient_id}|${b.day}`;
+      added.set(k, (added.get(k) ?? 0) + l.qty);
+      price.set(k, [...(price.get(k) ?? []), `${b.supplier}: ${fq(l.qty)} ${l.unit} × ${formatVnd(l.unit_price)}`]);
+    }
+  const adj = new Map<string, { v: number; tip: string }>();
+  for (const c of checks.data?.items ?? []) {
+    const k = `${c.ingredient_id}|${c.day}`;
+    const cur = adj.get(k);
+    adj.set(k, { v: (cur?.v ?? 0) - c.diff, tip: `Kiểm kê: máy ${fq(c.system_qty)}, thực tế ${fq(c.actual_qty)}${c.staff_name ? ` · ${c.staff_name}` : ''}` });
+  }
+  const money = (day: string) => ok.filter((b) => b.day === day).reduce((n, b) => n + b.total, 0);
+  return (
+    <Table min={360 + days.length * 58 + 260}>
+      <thead>
+        <tr>
+          <Th sticky className="min-w-[150px]">Nguyên liệu</Th>
+          <Th r>Đầu kỳ</Th>
+          {days.map((d) => (
+            <DayTh key={d} day={d} today={today} />
+          ))}
+          <Th r>Cuối kỳ</Th>
+          <Th r>Đủ dùng</Th>
+          <Th r>Tối thiểu</Th>
+          <Th />
+        </tr>
+      </thead>
+      <tbody>
+        {items.map((i) => (
+          <tr key={i.id} className={clsx(i.off && 'text-muted')}>
+            <Td sticky>
+              <span className={clsx('font-semibold', i.off && 'line-through')}>{i.name}</span>
+              <span className="ml-1 text-xs text-muted">({i.unit})</span>
+              {i.urgent ? <Pill tone="danger" className="ml-1.5">Mua ngay</Pill> : i.need_buy ? <Pill tone="low" className="ml-1.5">Cần mua</Pill> : null}
+            </Td>
+            <Td r className="whitespace-nowrap tabular-nums">{fq(i.open)}</Td>
+            {days.map((d) => {
+              const a = added.get(`${i.id}|${d}`) ?? 0;
+              const c = adj.get(`${i.id}|${d}`);
+              const tip = [...(price.get(`${i.id}|${d}`) ?? []), c?.tip].filter(Boolean).join('\n');
+              return (
+                <Td key={d} r className={clsx('!px-1 text-center text-sm tabular-nums leading-tight', d === today && 'bg-surface-2', c && c.v < 0 && '!bg-danger-soft')} title={tip || undefined}>
+                  {a ? <div className="font-semibold text-accent">+{fq(a)}</div> : null}
+                  {c && c.v !== 0 ? <div className={clsx('font-semibold', c.v < 0 ? 'text-danger' : 'text-info')}>{c.v > 0 ? '+' : ''}{fq(c.v)}</div> : c ? <div className="text-accent">✓</div> : null}
+                  {!a && !c ? <span className="text-muted">·</span> : null}
+                </Td>
+              );
+            })}
+            <Td r className="whitespace-nowrap font-bold tabular-nums">{fq(i.close)}</Td>
+            <Td r className={clsx('whitespace-nowrap', i.urgent ? 'font-semibold text-danger' : i.need_buy ? 'font-semibold text-warn' : '')}>
+              {i.days_left === null ? <span className="text-muted">—</span> : `~${nf.format(i.days_left)} ngày`}
+            </Td>
+            <Td r className="whitespace-nowrap text-muted tabular-nums">{fq(i.low)}</Td>
+            <Td r>
+              <Button size="sm" onClick={() => onEdit(i)}>Sửa</Button>
+            </Td>
+          </tr>
+        ))}
+        <tr className="font-bold">
+          <Td sticky>Tiền nhập</Td>
+          <Td />
+          {days.map((d) => {
+            const v = money(d);
+            return (
+              <Td key={d} r className={clsx('!px-1 text-center text-xs tabular-nums', d === today && 'bg-surface-2')}>
+                {v ? `${nf.format(Math.round(v / 1000))}k` : ''}
+              </Td>
+            );
+          })}
+          <Td r colSpan={4} className="whitespace-nowrap">{formatVnd(ok.reduce((n, b) => n + b.total, 0))}</Td>
+        </tr>
       </tbody>
     </Table>
   );

@@ -71,7 +71,9 @@ export async function api<T>(method: string, path: string, body?: unknown, opts:
     const e = (json as ApiErrorBody | null)?.error;
     const err = new ApiError(res.status, e?.code ?? 'INTERNAL', e?.message ?? `Lỗi ${res.status}`, e?.details);
     if (res.status === 401 && err.code === 'DEVICE_REVOKED') onRevoked?.();
-    else if (res.status === 401 && (err.code === 'SESSION_EXPIRED' || err.code === 'UNAUTHORIZED') && path !== '/auth/pin') onSessionExpired?.();
+    // Bỏ qua /auth/logout: phiên đã mất thì đăng xuất trả 401 — gọi lại logout sẽ thành vòng lặp
+    // và đóng luôn phiên mới khi người dùng vừa nhập PIN.
+    else if (res.status === 401 && (err.code === 'SESSION_EXPIRED' || err.code === 'UNAUTHORIZED') && path !== '/auth/pin' && path !== '/auth/logout') onSessionExpired?.();
     // Proxy/CDN trả 5xx khi server không tới được → coi như mất mạng.
     if (res.status === 502 || res.status === 503 || res.status === 504) throw new NetworkError();
     throw err;
